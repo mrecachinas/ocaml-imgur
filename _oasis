@@ -43,7 +43,7 @@ Document imgur
    InstallDir:          docs
    XOCamlbuildPath:
      src
-   XOcamlbuildLibraries:
+   XOCamlbuildLibraries:
      imgur
 
 Test
