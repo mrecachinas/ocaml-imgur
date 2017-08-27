@@ -1,22 +1,22 @@
-OASISFormat:  0.4
-OCamlVersion: >= 4.05.0
-Name:         ocaml-imgur
-Version:      0.1
-Maintainers:  mrecachinas
-Homepage:     http://github.com/mrecachinas/ocaml-imgur
-Synopsis:     OCaml bindings for Imgur API
-Authors:      m.recachinas@gmail.com
-License:      BSD-3-clause
-Plugins:      META (0.4), DevFiles (0.4)
+OASISFormat:            0.4
+OCamlVersion:           >= 4.05.0
+Name:                   ocaml-imgur
+Version:                0.1
+Maintainers:            mrecachinas
+Homepage:               http://github.com/mrecachinas/ocaml-imgur
+Synopsis:               OCaml bindings for Imgur API
+Authors:                m.recachinas@gmail.com
+License:                BSD-3-clause
+Plugins:                META (0.4), DevFiles (0.4)
 
 Description:
-  Some cool description
+  OCaml bindings for Imgur's REST API v3
 
 Library imgur
-   Path:         src
-   Modules:      Imgur
-   BuildTools: ocamlbuild
-   CompiledObject: best
+   Path:                src
+   Modules:             Imgur
+   BuildTools:          ocamlbuild
+   CompiledObject:      best
    BuildDepends:
      lwt.ppx,
      lwt.unix,
@@ -26,21 +26,21 @@ Library imgur
      base64
 
 Executable imgur
-   Path: src
-   BuildTools:ocamlbuild
-   install: true
-   MainIs: main.ml
-   CompiledObject: best
-   BuildDepends: imgur
+   Path:                src
+   BuildTools:          ocamlbuild
+   install:             true
+   MainIs:              main.ml
+   CompiledObject:      best
+   BuildDepends:        imgur
 
 Document imgur
-   Title: OCaml bindings for Imgur API
-   Type: ocamlbuild (0.4)
-   Authors: Michael Recachinas
-   BuildTools: ocamldoc, ocamlbuild
-   Format: HTML
-   Index: index.html
-   InstallDir: docs
+   Title:               OCaml bindings for Imgur API
+   Type:                ocamlbuild (0.4)
+   Authors:             Michael Recachinas
+   BuildTools:          ocamldoc, ocamlbuild
+   Format:              HTML
+   Index:               index.html
+   InstallDir:          docs
    XOCamlbuildPath:
      src
    XOcamlbuildLibraries:
@@ -48,11 +48,11 @@ Document imgur
 
 Test
    Command:
-   WorkingDirectory: test
+   WorkingDirectory:    test
 
 
 SourceRepository head
-  Type: git
-  Location: https://github.com/mrecachinas/ocaml-imgur.git
-  Browser: https://github.com/mrecachinas/ocaml-imgur
-  Branch: master
+  Type:                 git
+  Location:             https://github.com/mrecachinas/ocaml-imgur.git
+  Browser:              https://github.com/mrecachinas/ocaml-imgur
+  Branch:               master
