@@ -1,17 +1,21 @@
 OCaml bindings for Imgur API
 ============================
 
-## Install
+## Build
+
+Requires OCaml >= 4.14 and [opam](https://opam.ocaml.org/).
 
 ```bash
-make
+opam install . --deps-only --with-test
+dune build
+dune test
 ```
 
 ## Example
 
 ```bash
-$ export IMGUR_KEY=<IMGUR API KEY>
-$ ./main.native
+$ export IMGUR_KEY=<IMGUR CLIENT ID>
+$ dune exec imgur -- path/to/image.gif
 {
   "data": {
     "id": "lwyNSJO",

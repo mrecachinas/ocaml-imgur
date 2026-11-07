@@ -1,121 +1,107 @@
-(** 
- *)
-
-open Lwt
-open Yojson
-open B64
-
-let load_file path =
-  let input_channel = open_in path in
-  let file_size = in_channel_length input_channel in
-  let file_str = Bytes.create file_size in
-  really_input input_channel file_str 0 file_size;
-  close_in input_channel;
-  (file_str)
+let load_file path = In_channel.with_open_bin path In_channel.input_all
 
 module Connection = struct
-  type t = { auth: Cohttp.Header.t;
-             uri: string;
-             user_agent: string;
-             content_type: string; }
+  type meth = [ `GET | `POST | `PUT | `DELETE ]
+
+  type request = {
+    meth : meth;
+    uri : Uri.t;
+    headers : Cohttp.Header.t;
+    body : string;
+  }
+
+  type response = { status : int; body : string }
+  type transport = request -> response Lwt.t
+
+  type t = {
+    client_id : string;
+    base_uri : string;
+    user_agent : string;
+    content_type : string;
+    transport : transport;
+  }
 
   let imgur_api_version = "3"
 
-  let make a_key =
-    let auth_me k =
-      let starter = Cohttp.Header.init () in
-      Cohttp.Auth.credential_of_string ("Client-ID " ^ k)
-      |> Cohttp.Header.add_authorization starter
+  let cohttp_transport (req : request) =
+    let open Lwt.Syntax in
+    let body = Cohttp_lwt.Body.of_string req.body in
+    let* resp, body =
+      Cohttp_lwt_unix.Client.call ~headers:req.headers ~body ~chunked:false
+        (req.meth :> Cohttp.Code.meth)
+        req.uri
     in
-    match a_key with
-    | Some key ->
-      { auth = auth_me key;
-        uri = "https://api.imgur.com/" ^ imgur_api_version ^ "/";
-        user_agent = "ocaml-imgur";
-        content_type = "application/json" }
-    | None ->
-      { auth =
-          (try Sys.getenv "IMGUR_KEY" with Not_found ->
+    let+ body = Cohttp_lwt.Body.to_string body in
+    { status = Cohttp.Response.status resp |> Cohttp.Code.code_of_status; body }
+
+  let make ?(transport = cohttp_transport) key =
+    let client_id =
+      match key with
+      | Some key -> key
+      | None -> (
+          try Sys.getenv "IMGUR_KEY"
+          with Not_found ->
             failwith "Can't get environment variable IMGUR_KEY")
-          |> auth_me;
-        uri = "https://api.imgur.com/" ^ imgur_api_version ^ "/";
-        user_agent = "ocaml-imgur";
-        content_type = "application/json" }
+    in
+    {
+      client_id;
+      base_uri = "https://api.imgur.com/" ^ imgur_api_version ^ "/";
+      user_agent = "ocaml-imgur";
+      content_type = "application/json";
+      transport;
+    }
 
-  let make_request 
-      endpoint
-      anon
-      ?data:(data="")
-      ?meth:(meth=Cohttp.Code.(`GET))
-      ?expect:(expect=200)
+  (* TODO(#1): honour [anon] (OAuth) and check the status against [expect]. *)
+  let make_request endpoint _anon ?(data = "") ?(meth = `GET) ?expect:(_ = 200)
       handle =
-    let uri = Uri.of_string (handle.uri ^ endpoint) in
-    let headers = Cohttp.Header.prepend_user_agent handle.auth handle.user_agent in
-    let headers = Cohttp.Header.add headers "Content-type" handle.content_type in
-    (match meth with
-    | `GET  ->
-      Cohttp_lwt_unix.Client.get ~headers:headers uri 
-    | `POST ->
-            Cohttp_lwt_unix.Client.post ~headers:headers ~chunked:false ~body:(Cohttp_lwt_body.of_string data) uri
-    | `PUT ->
-            Cohttp_lwt_unix.Client.post ~headers:headers ~chunked:false ~body:(Cohttp_lwt_body.of_string data) uri
-    | `DELETE ->
-            Cohttp_lwt_unix.Client.post ~headers:headers ~chunked:false ~body:(Cohttp_lwt_body.of_string data) uri)
-    >>= fun (resp, body) ->
-      Cohttp_lwt_body.to_string body >|= Yojson.Basic.from_string
-
+    let headers =
+      Cohttp.Header.of_list
+        [
+          ("Authorization", "Client-ID " ^ handle.client_id);
+          ("User-Agent", handle.user_agent);
+          ("Content-Type", handle.content_type);
+        ]
+    in
+    let uri = Uri.of_string (handle.base_uri ^ endpoint) in
+    Lwt.map
+      (fun (resp : response) -> Yojson.Basic.from_string resp.body)
+      (handle.transport { meth; uri; headers; body = data })
 end
 
 module Image = struct
-  let upload image_data ?anon:(anon=true) handle =
-    let encoded_img = B64.encode image_data in
-    let json = `Assoc [ ("image", `String encoded_img); ("type", `String "base64") ] in
-    let json_string = Yojson.to_string json in
-    Connection.make_request "upload" anon ~data:json_string ~meth:Cohttp.Code.(`POST) ~expect:200 handle
+  let upload_json ~image ~type_ ~anon handle =
+    let data =
+      Yojson.Basic.to_string
+        (`Assoc [ ("image", `String image); ("type", `String type_) ])
+    in
+    Connection.make_request "upload" anon ~data ~meth:`POST ~expect:200 handle
 
-  let upload_path path ?anon:(anon=true) handle =
-    upload (load_file path) ~anon:anon handle 
+  let upload image_data ?(anon = true) handle =
+    upload_json
+      ~image:(Base64.encode_exn image_data)
+      ~type_:"base64" ~anon handle
 
-  let upload_url url ?anon:(anon=true) handle =
-    let json = `Assoc [ ("image", `String url); ("type", `String "url") ] in
-    let json_string = Yojson.to_string json in
-    Connection.make_request "upload" anon ~data:json_string ~meth:Cohttp.Code.(`POST) ~expect:200 handle
+  let upload_path path ?(anon = true) handle =
+    upload (load_file path) ~anon handle
+
+  let upload_url url ?(anon = true) handle =
+    upload_json ~image:url ~type_:"url" ~anon handle
 
   let delete image_id handle =
-    Connection.make_request ("image/" ^ image_id) false ~meth:Cohttp.Code.(`DELETE) ~expect:200 handle
+    Connection.make_request ("image/" ^ image_id) false ~meth:`DELETE
+      ~expect:200 handle
 
   let favorite image_id handle =
-    Connection.make_request ("image/" ^ image_id ^ "/favorite") false ~meth:Cohttp.Code.(`POST) ~expect:200 handle
+    Connection.make_request
+      ("image/" ^ image_id ^ "/favorite")
+      false ~meth:`POST ~expect:200 handle
 end
 
-module Conversation = struct
-
-end
-
-module Notifications = struct
-
-end
-
-module Meme = struct
-
-end
-
-module Gallery = struct
-
-end
-
-module Comment = struct
-
-end
-
-module Album = struct
-
-end
-
-module Account = struct
-
-end
-
-module Search = struct
-
-end
+module Conversation = struct end
+module Notifications = struct end
+module Meme = struct end
+module Gallery = struct end
+module Comment = struct end
+module Album = struct end
+module Account = struct end
+module Search = struct end

@@ -1,0 +1,13 @@
+(test
+ (name test_imgur)
+ (package imgur)
+ (libraries
+  imgur
+  alcotest
+  alcotest-lwt
+  lwt
+  lwt.unix
+  cohttp
+  uri
+  yojson
+  base64))
