@@ -1,0 +1,4 @@
+(library
+ (name imgur)
+ (public_name imgur)
+ (libraries lwt lwt.unix cohttp cohttp-lwt cohttp-lwt-unix yojson uri base64))

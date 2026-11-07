@@ -1,20 +1,9 @@
-*.annot
-*.cmo
-*.cma
-*.cmi
-*.a
-*.o
-*.cmx
-*.cmxs
-*.cmxa
-
-# ocamlbuild working directory
+# dune
 _build/
+*.install
 
-# ocamlbuild targets
-*.byte
-*.native
+# local opam switch
+_opam/
 
-# oasis generated files
-setup.data
-setup.log
+# editors
+.merlin
