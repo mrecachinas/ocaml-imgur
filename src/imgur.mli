@@ -1,22 +1,24 @@
 (** OCaml bindings for the {{:https://apidocs.imgur.com/} Imgur API} (v3).
 
-    The library builds requests and decodes responses, but doesn't send anything
-    itself. HTTP goes through a {!Connection.transport} function, so you can use
-    any client. [Imgur_unix.transport] (in the [imgur.unix] library) is a
-    ready-made one backed by [cohttp-lwt-unix].
+    The core library does no network I/O. An API call is a value of type
+    {!Request.t}, which you can turn into an HTTP request with
+    {!Request.to_http} and decode a response for with {!Request.parse}.
+    [Imgur_unix.run] (in the [imgur.unix] library) does both over
+    [cohttp-lwt-unix].
 
     {[
     let upload path =
-      let conn =
-        Imgur.Connection.make ~transport:Imgur_unix.transport
-          (`Client_id "YOUR_CLIENT_ID")
-      in
+      let conn = Imgur.Connection.make (`Client_id "YOUR_CLIENT_ID") in
       Lwt.map
         (function
           | Ok (img : Imgur.Image.t) -> print_endline img.link
           | Error e -> prerr_endline (Imgur.error_to_string e))
-        (Imgur.Image.upload_path path conn)
-    ]} *)
+        (Imgur_unix.run conn (Imgur.Image.upload_path path))
+    ]}
+
+    To use another HTTP client or concurrency library, send
+    [Request.to_http conn r] yourself and pass the response to
+    [Request.parse r]. *)
 
 type auth = [ `Client_id of string | `Bearer of string ]
 (** How requests are authenticated.
@@ -35,8 +37,9 @@ type error =
   | `Json of string
     (** The response had the expected status but couldn't be parsed or decoded.
     *) ]
-(** Errors returned by API calls. Failures inside the transport itself (for
-    example DNS or TLS errors) are not caught, and surface as Lwt exceptions. *)
+(** Errors returned by API calls. Failures in sending the request (for example
+    DNS or TLS errors) are up to the HTTP client, and aren't represented here.
+*)
 
 val error_to_string : error -> string
 (** A human-readable description of an error. *)
@@ -44,8 +47,8 @@ val error_to_string : error -> string
 val pp_error : Format.formatter -> error -> unit
 (** Pretty-printer for {!error}. *)
 
-(** Connection settings and the low-level request function. *)
-module Connection : sig
+(** Plain HTTP requests and responses. *)
+module Http : sig
   type meth = [ `GET | `POST | `PUT | `DELETE ]
 
   type request = {
@@ -54,60 +57,54 @@ module Connection : sig
     headers : (string * string) list;
     body : string;  (** Empty when the request has no body. *)
   }
-  (** An HTTP request as handed to a {!transport}. *)
 
   type response = { status : int; body : string }
-  (** An HTTP response as returned by a {!transport}. *)
+end
 
-  type transport = request -> response Lwt.t
-  (** Sends a request and returns the response. Swap this out to use a different
-      HTTP client or to mock requests in tests. *)
-
-  type body = { content_type : string; contents : string }
-  (** A request body and its [Content-Type]. *)
-
+(** Credentials and client settings. *)
+module Connection : sig
   type t
-  (** Connection context. *)
 
   val imgur_api_version : string
   (** The Imgur API version used in request URLs. *)
 
-  val make : ?user_agent:string -> transport:transport -> auth -> t
-  (** [make ~transport auth] builds a connection context. [user_agent] defaults
-      to ["ocaml-imgur"]. *)
+  val make : ?user_agent:string -> auth -> t
+  (** [make auth] builds a connection. [user_agent] defaults to ["ocaml-imgur"].
+  *)
+end
+
+(** API calls as values. *)
+module Request : sig
+  type 'a t
+  (** An API call that produces an ['a] when it succeeds. *)
+
+  type body = { content_type : string; contents : string }
+  (** A request body and its [Content-Type]. *)
 
   val json_body : Yojson.Safe.t -> body
   (** A JSON request body. *)
 
-  val make_request :
-    ?meth:meth ->
-    ?body:body ->
-    ?expect:int ->
-    string ->
-    t ->
-    (Yojson.Safe.t, error) result Lwt.t
-  (** [make_request endpoint conn] sends a request to [endpoint] (relative to
-      the API root, for example ["image/abc"]) and returns the parsed JSON
-      response.
+  val make :
+    ?meth:Http.meth -> ?body:body -> ?expect:int -> string -> Yojson.Safe.t t
+  (** [make endpoint] calls [endpoint] (relative to the API root, for example
+      ["image/abc"]) and produces the parsed JSON response.
 
       [meth] defaults to [`GET]. [Content-Type] is only sent when there is a
       [body]. The call fails unless the status is [expect] (default [200]) and
       the body is JSON without ["success": false]. *)
 
-  val decode_data : (Yojson.Safe.t -> 'a) -> Yojson.Safe.t -> ('a, error) result
-  (** [decode_data f json] applies [f] to the ["data"] field of an Imgur
-      response. Decoding failures are returned as [`Json]. *)
+  val map : ('a -> 'b) -> 'a t -> 'b t
+  (** [map f r] applies [f] to the result of [r]. *)
 
-  val request_data :
-    ?meth:meth ->
-    ?body:body ->
-    ?expect:int ->
-    (Yojson.Safe.t -> 'a) ->
-    string ->
-    t ->
-    ('a, error) result Lwt.t
-  (** [request_data decode endpoint conn] is {!make_request} followed by
-      {!decode_data}. *)
+  val data : (Yojson.Safe.t -> 'a) -> Yojson.Safe.t t -> 'a t
+  (** [data decode r] applies [decode] to the ["data"] field of the response.
+      Decoding failures (exceptions raised by [decode]) become [`Json]. *)
+
+  val to_http : Connection.t -> _ t -> Http.request
+  (** The HTTP request to send for a call. *)
+
+  val parse : 'a t -> Http.response -> ('a, error) result
+  (** Interprets the HTTP response to a call. *)
 end
 
 (** Image upload and management. *)
@@ -138,28 +135,24 @@ module Image : sig
   val t_of_yojson : Yojson.Safe.t -> t
   val yojson_of_t : t -> Yojson.Safe.t
 
-  val upload :
-    ?filename:string -> string -> Connection.t -> (t, error) result Lwt.t
-  (** [upload data conn] uploads raw image bytes as [multipart/form-data]. With
+  val upload : ?filename:string -> string -> t Request.t
+  (** [upload data] uploads raw image bytes as [multipart/form-data]. With
       [`Client_id] auth the upload is anonymous. With [`Bearer] auth it's added
       to the user's account. [filename] defaults to ["image"]. *)
 
-  val upload_path : string -> Connection.t -> (t, error) result Lwt.t
-  (** [upload_path path conn] reads [path] and uploads it like {!upload}. Raises
-      [Sys_error] if the file can't be read. *)
+  val upload_path : string -> t Request.t
+  (** [upload_path path] reads [path] and uploads it like {!upload}. The file is
+      read immediately; raises [Sys_error] if it can't be. *)
 
-  val upload_url : string -> Connection.t -> (t, error) result Lwt.t
-  (** [upload_url url conn] asks Imgur to fetch and store the image at [url]. *)
+  val upload_url : string -> t Request.t
+  (** [upload_url url] asks Imgur to fetch and store the image at [url]. *)
 
-  val delete : string -> Connection.t -> (unit, error) result Lwt.t
-  (** [delete id conn] deletes an image. Pass the image's [deletehash] to delete
-      an anonymous upload (any auth works), or its [id] with [`Bearer] auth to
+  val delete : string -> unit Request.t
+  (** [delete id] deletes an image. Pass the image's [deletehash] to delete an
+      anonymous upload (any auth works), or its [id] with [`Bearer] auth to
       delete an image on the user's account. *)
 
-  val favorite :
-    string ->
-    Connection.t ->
-    ([ `Favorited | `Unfavorited ], error) result Lwt.t
-  (** [favorite id conn] toggles the favorite flag on an image and returns the
-      new state. Requires [`Bearer] auth. *)
+  val favorite : string -> [ `Favorited | `Unfavorited ] Request.t
+  (** [favorite id] toggles the favorite flag on an image and returns the new
+      state. Requires [`Bearer] auth. *)
 end

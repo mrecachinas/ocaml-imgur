@@ -33,5 +33,4 @@
    (>= v0.15))
   (ppx_yojson_conv_lib
    (>= v0.15))
-  (alcotest :with-test)
-  (alcotest-lwt :with-test)))
+  (alcotest :with-test)))

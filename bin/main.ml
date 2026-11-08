@@ -19,10 +19,10 @@ let auth () =
 let () =
   match Sys.argv with
   | [| _; path |] -> (
-      let conn =
-        Imgur.Connection.make ~transport:Imgur_unix.transport (auth ())
-      in
-      match Lwt_main.run (Imgur.Image.upload_path path conn) with
+      let conn = Imgur.Connection.make (auth ()) in
+      match
+        Lwt_main.run (Imgur_unix.run conn (Imgur.Image.upload_path path))
+      with
       | Ok image ->
           print_endline
             (Yojson.Safe.pretty_to_string (Imgur.Image.yojson_of_t image))

@@ -15,34 +15,24 @@ let envelope data =
   Printf.sprintf {|{"data":%s,"success":true,"status":200}|} data
 
 let ok_body = envelope image_json
+let conn ?(auth = `Client_id "client-123") () = Connection.make auth
+let to_http ?auth r = Request.to_http (conn ?auth ()) r
 
-(* A fake transport that records every request and returns a canned response. *)
-let mock ?(auth = `Client_id "client-123") ?(status = 200) ?(body = ok_body) ()
-    =
-  let requests = ref [] in
-  let transport (req : Connection.request) =
-    requests := req :: !requests;
-    Lwt.return { Connection.status; body }
-  in
-  (Connection.make ~transport auth, requests)
+let parse ?(status = 200) ?(body = ok_body) r =
+  Request.parse r { Http.status; body }
 
-let only_request requests =
-  match !requests with
-  | [ req ] -> req
-  | reqs -> Alcotest.failf "expected 1 request, got %d" (List.length reqs)
+let header name (req : Http.request) = List.assoc_opt name req.headers
 
-let header name (req : Connection.request) = List.assoc_opt name req.headers
-
-let meth_to_string : Connection.meth -> string = function
+let meth_to_string : Http.meth -> string = function
   | `GET -> "GET"
   | `POST -> "POST"
   | `PUT -> "PUT"
   | `DELETE -> "DELETE"
 
-let check_meth expected (req : Connection.request) =
+let check_meth expected (req : Http.request) =
   Alcotest.(check string) "method" expected (meth_to_string req.meth)
 
-let check_uri expected (req : Connection.request) =
+let check_uri expected (req : Http.request) =
   Alcotest.(check string) "uri" expected (Uri.to_string req.uri)
 
 let api = "https://api.imgur.com/3/"
@@ -56,7 +46,7 @@ let get_ok = function
   | Error e -> Alcotest.failf "unexpected error: %s" (error_to_string e)
 
 (* Splits a multipart body into (headers, contents) pairs. *)
-let multipart_parts (req : Connection.request) =
+let multipart_parts (req : Http.request) =
   let content_type = Option.get (header "Content-Type" req) in
   let prefix = "multipart/form-data; boundary=" in
   let plen = String.length prefix in
@@ -97,11 +87,8 @@ let multipart_parts (req : Connection.request) =
 
 (* Connection *)
 
-let test_client_id_headers _ () =
-  let conn, requests = mock () in
-  let open Lwt.Syntax in
-  let+ _ = Connection.make_request "image/abc" conn in
-  let req = only_request requests in
+let test_client_id_headers () =
+  let req = to_http (Request.make "image/abc") in
   Alcotest.(check (option string))
     "authorization" (Some "Client-ID client-123")
     (header "Authorization" req);
@@ -111,92 +98,96 @@ let test_client_id_headers _ () =
   check_uri (api ^ "image/abc") req
 
 (* Regression (bug 3): there was no way to send an OAuth token. *)
-let test_bearer_header _ () =
-  let conn, requests = mock ~auth:(`Bearer "token-456") () in
-  let open Lwt.Syntax in
-  let+ _ = Connection.make_request "account/me" conn in
+let test_bearer_header () =
+  let req = to_http ~auth:(`Bearer "token-456") (Request.make "account/me") in
   Alcotest.(check (option string))
     "authorization" (Some "Bearer token-456")
-    (header "Authorization" (only_request requests))
+    (header "Authorization" req)
 
-let test_no_content_type_without_body _ () =
-  let conn, requests = mock () in
-  let open Lwt.Syntax in
-  let+ _ = Connection.make_request "image/abc" conn in
-  let req = only_request requests in
+let test_no_content_type_without_body () =
+  let req = to_http (Request.make "image/abc") in
   Alcotest.(check (option string))
     "content-type" None
     (header "Content-Type" req);
   Alcotest.(check string) "body" "" req.body
 
-let test_json_body _ () =
-  let conn, requests = mock () in
-  let open Lwt.Syntax in
-  let+ _ =
-    Connection.make_request ~meth:`PUT
-      ~body:(Connection.json_body (`Assoc [ ("a", `Int 1) ]))
-      "x" conn
+let test_json_body () =
+  let req =
+    to_http
+      (Request.make ~meth:`PUT
+         ~body:(Request.json_body (`Assoc [ ("a", `Int 1) ]))
+         "x")
   in
-  let req = only_request requests in
   check_meth "PUT" req;
   Alcotest.(check (option string))
     "content-type" (Some "application/json")
     (header "Content-Type" req);
   Alcotest.(check string) "body" {|{"a":1}|} req.body
 
-let test_parses_response _ () =
-  let conn, _ = mock () in
-  let open Lwt.Syntax in
-  let+ result = Connection.make_request "image/abc" conn in
-  let json = get_ok result in
+let test_parses_response () =
+  let json = get_ok (parse (Request.make "image/abc")) in
   Alcotest.(check (option json_t))
     "id"
     (Some (`String "lwyNSJO"))
     Yojson.Safe.Util.(json |> member "data" |> member "id" |> fun j -> Some j)
 
 let check_error name ?expect ~status ~body expected =
-  let conn, _ = mock ~status ~body () in
-  let open Lwt.Syntax in
-  let+ result = Connection.make_request ?expect "image/abc" conn in
-  Alcotest.(check (result_t json_t)) name (Error expected) result
+  Alcotest.(check (result_t json_t))
+    name (Error expected)
+    (parse ~status ~body (Request.make ?expect "image/abc"))
 
 (* Regression (bug 2): errors used to come back looking like successes. *)
-let test_api_error _ () =
+let test_api_error () =
   check_error "data.error" ~status:403
     ~body:
       {|{"data":{"error":"Permission denied","request":"/3/image/abc","method":"GET"},"success":false,"status":403}|}
     (`Api (403, "Permission denied"))
 
-let test_api_error_object _ () =
+let test_api_error_object () =
   check_error "data.error.message" ~status:400
     ~body:
       {|{"data":{"error":{"code":1003,"message":"File type invalid","type":"ImgurException"}},"success":false,"status":400}|}
     (`Api (400, "File type invalid"))
 
-let test_rate_limit_error _ () =
+let test_rate_limit_error () =
   check_error "errors[].detail" ~status:429
     ~body:
       {|{"errors":[{"id":"x","code":"429","status":"Too Many Requests","detail":"Too Many Requests"}]}|}
     (`Api (429, "Too Many Requests"))
 
-let test_success_false _ () =
+let test_success_false () =
   check_error "success false" ~status:200
     ~body:{|{"data":{"error":"Nope"},"success":false,"status":200}|}
     (`Api (200, "Nope"))
 
-let test_http_error _ () =
+let test_http_error () =
   check_error "html error page" ~status:502 ~body:"<html>Bad Gateway</html>"
     (`Http (502, "<html>Bad Gateway</html>"))
 
-let test_unexpected_status _ () =
+let test_unexpected_status () =
   check_error "expect" ~expect:201 ~status:200 ~body:{|{"data":{}}|}
     (`Http (200, {|{"data":{}}|}))
 
-let test_invalid_json _ () =
-  let conn, _ = mock ~body:"not json" () in
-  let open Lwt.Syntax in
-  let+ result = Connection.make_request "image/abc" conn in
-  match result with
+let test_invalid_json () =
+  match parse ~body:"not json" (Request.make "image/abc") with
+  | Error (`Json _) -> ()
+  | _ -> Alcotest.fail "expected a `Json error"
+
+(* Request combinators *)
+
+let test_map () =
+  let r = Request.make "x" |> Request.map (fun _ -> 1) |> Request.map succ in
+  Alcotest.(check (result_t int)) "map" (Ok 2) (parse r)
+
+let test_map_keeps_error () =
+  let r = Request.make "x" |> Request.map (fun _ -> 1) in
+  Alcotest.(check (result_t int))
+    "error"
+    (Error (`Http (500, "oops")))
+    (parse ~status:500 ~body:"oops" r)
+
+let test_data_missing () =
+  match parse ~body:"{}" (Request.make "x" |> Request.data Fun.id) with
   | Error (`Json _) -> ()
   | _ -> Alcotest.fail "expected a `Json error"
 
@@ -213,11 +204,9 @@ let test_decode_image () =
     "deletehash" (Some "qZGLUn7766XT6xE") image.deletehash;
   Alcotest.(check string) "link" "http://i.imgur.com/lwyNSJO.gif" image.link
 
-let test_decode_error _ () =
-  let conn, _ = mock ~body:(envelope {|{"id":"abc"}|}) () in
-  let open Lwt.Syntax in
-  let+ result = Image.upload_url "https://example.com/cat.gif" conn in
-  match result with
+let test_decode_error () =
+  let r = Image.upload_url "https://example.com/cat.gif" in
+  match parse ~body:(envelope {|{"id":"abc"}|}) r with
   | Error (`Json _) -> ()
   | _ -> Alcotest.fail "expected a `Json error"
 
@@ -236,36 +225,28 @@ let check_upload_parts ~filename ~contents req =
       Alcotest.(check string) "type" "file" type_
   | parts -> Alcotest.failf "expected 2 parts, got %d" (List.length parts)
 
-let test_upload _ () =
-  let conn, requests = mock () in
-  let open Lwt.Syntax in
+let test_upload () =
   let data = "GIF89a\r\n--\x00\xff" in
-  let+ result = Image.upload data conn in
+  let r = Image.upload data in
   Alcotest.(check string)
-    "link" "http://i.imgur.com/lwyNSJO.gif" (get_ok result).link;
-  let req = only_request requests in
+    "link" "http://i.imgur.com/lwyNSJO.gif" (get_ok (parse r)).link;
+  let req = to_http r in
   check_meth "POST" req;
   check_uri (api ^ "upload") req;
   check_upload_parts ~filename:"image" ~contents:data req
 
-let test_upload_path _ () =
+let test_upload_path () =
   let path = Filename.temp_file "imgur" ".gif" in
   let contents = String.init 256 Char.chr in
   Out_channel.with_open_bin path (fun oc ->
       Out_channel.output_string oc contents);
-  let conn, requests = mock () in
-  let open Lwt.Syntax in
-  let+ result = Image.upload_path path conn in
+  let r = Image.upload_path path in
   Sys.remove path;
-  ignore (get_ok result);
-  check_upload_parts ~filename:(Filename.basename path) ~contents
-    (only_request requests)
+  ignore (get_ok (parse r));
+  check_upload_parts ~filename:(Filename.basename path) ~contents (to_http r)
 
-let test_upload_url _ () =
-  let conn, requests = mock () in
-  let open Lwt.Syntax in
-  let+ _ = Image.upload_url "https://example.com/cat.gif" conn in
-  let req = only_request requests in
+let test_upload_url () =
+  let req = to_http (Image.upload_url "https://example.com/cat.gif") in
   check_meth "POST" req;
   check_uri (api ^ "upload") req;
   Alcotest.(check (option string))
@@ -280,76 +261,68 @@ let test_upload_url _ () =
     (Yojson.Safe.from_string req.body)
 
 (* Regression (bug 1): DELETE used to be sent as POST, which updates the image. *)
-let test_delete _ () =
-  let conn, requests = mock ~body:(envelope "true") () in
-  let open Lwt.Syntax in
-  let+ result = Image.delete "abc123" conn in
-  Alcotest.check unit_result "result" (Ok ()) result;
-  let req = only_request requests in
+let test_delete () =
+  let r = Image.delete "abc123" in
+  Alcotest.check unit_result "result" (Ok ()) (parse ~body:(envelope "true") r);
+  let req = to_http r in
   check_meth "DELETE" req;
   check_uri (api ^ "image/abc123") req
 
-let test_delete_error _ () =
-  let conn, _ =
-    mock ~status:404
-      ~body:
-        {|{"data":{"error":"Unable to find an image with the id, abc123"},"success":false,"status":404}|}
-      ()
-  in
-  let open Lwt.Syntax in
-  let+ result = Image.delete "abc123" conn in
+let test_delete_error () =
   Alcotest.check unit_result "result"
     (Error (`Api (404, "Unable to find an image with the id, abc123")))
-    result
+    (parse ~status:404
+       ~body:
+         {|{"data":{"error":"Unable to find an image with the id, abc123"},"success":false,"status":404}|}
+       (Image.delete "abc123"))
 
-let test_favorite _ () =
-  let conn, requests =
-    mock ~auth:(`Bearer "token") ~body:(envelope {|"favorited"|}) ()
-  in
-  let open Lwt.Syntax in
-  let+ result = Image.favorite "abc123" conn in
-  Alcotest.(check bool) "favorited" true (get_ok result = `Favorited);
-  let req = only_request requests in
+let test_favorite () =
+  let r = Image.favorite "abc123" in
+  Alcotest.(check bool)
+    "favorited" true
+    (get_ok (parse ~body:(envelope {|"favorited"|}) r) = `Favorited);
+  let req = to_http ~auth:(`Bearer "token") r in
   check_meth "POST" req;
   check_uri (api ^ "image/abc123/favorite") req
 
 let () =
-  Lwt_main.run
-  @@ Alcotest_lwt.run "imgur"
-       [
-         ( "connection",
-           [
-             Alcotest_lwt.test_case "client ID headers" `Quick
-               test_client_id_headers;
-             Alcotest_lwt.test_case "bearer header" `Quick test_bearer_header;
-             Alcotest_lwt.test_case "no Content-Type without body" `Quick
-               test_no_content_type_without_body;
-             Alcotest_lwt.test_case "JSON body" `Quick test_json_body;
-             Alcotest_lwt.test_case "parses JSON response" `Quick
-               test_parses_response;
-           ] );
-         ( "errors",
-           [
-             Alcotest_lwt.test_case "data.error string" `Quick test_api_error;
-             Alcotest_lwt.test_case "data.error object" `Quick
-               test_api_error_object;
-             Alcotest_lwt.test_case "rate limit errors[]" `Quick
-               test_rate_limit_error;
-             Alcotest_lwt.test_case "success false" `Quick test_success_false;
-             Alcotest_lwt.test_case "non-JSON error" `Quick test_http_error;
-             Alcotest_lwt.test_case "unexpected status" `Quick
-               test_unexpected_status;
-             Alcotest_lwt.test_case "invalid JSON" `Quick test_invalid_json;
-             Alcotest_lwt.test_case "decode error" `Quick test_decode_error;
-           ] );
-         ( "image",
-           [
-             Alcotest_lwt.test_case_sync "decode" `Quick test_decode_image;
-             Alcotest_lwt.test_case "upload" `Quick test_upload;
-             Alcotest_lwt.test_case "upload_path" `Quick test_upload_path;
-             Alcotest_lwt.test_case "upload_url" `Quick test_upload_url;
-             Alcotest_lwt.test_case "delete uses DELETE" `Quick test_delete;
-             Alcotest_lwt.test_case "delete error" `Quick test_delete_error;
-             Alcotest_lwt.test_case "favorite" `Quick test_favorite;
-           ] );
-       ]
+  let open Alcotest in
+  run "imgur"
+    [
+      ( "connection",
+        [
+          test_case "client ID headers" `Quick test_client_id_headers;
+          test_case "bearer header" `Quick test_bearer_header;
+          test_case "no Content-Type without body" `Quick
+            test_no_content_type_without_body;
+          test_case "JSON body" `Quick test_json_body;
+          test_case "parses JSON response" `Quick test_parses_response;
+        ] );
+      ( "errors",
+        [
+          test_case "data.error string" `Quick test_api_error;
+          test_case "data.error object" `Quick test_api_error_object;
+          test_case "rate limit errors[]" `Quick test_rate_limit_error;
+          test_case "success false" `Quick test_success_false;
+          test_case "non-JSON error" `Quick test_http_error;
+          test_case "unexpected status" `Quick test_unexpected_status;
+          test_case "invalid JSON" `Quick test_invalid_json;
+          test_case "decode error" `Quick test_decode_error;
+        ] );
+      ( "request",
+        [
+          test_case "map composes" `Quick test_map;
+          test_case "map keeps errors" `Quick test_map_keeps_error;
+          test_case "data needs a data field" `Quick test_data_missing;
+        ] );
+      ( "image",
+        [
+          test_case "decode" `Quick test_decode_image;
+          test_case "upload" `Quick test_upload;
+          test_case "upload_path" `Quick test_upload_path;
+          test_case "upload_url" `Quick test_upload_url;
+          test_case "delete uses DELETE" `Quick test_delete;
+          test_case "delete error" `Quick test_delete_error;
+          test_case "favorite" `Quick test_favorite;
+        ] );
+    ]

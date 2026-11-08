@@ -11,17 +11,31 @@ So far the library covers image upload, delete and favorite.
 
 ```mermaid
 flowchart LR
-  app[Your code] --> img["Imgur.Image<br/>(typed results)"]
-  img --> conn["Imgur.Connection<br/>(auth, status checks)"]
-  conn --> transport{{transport}}
-  transport --> unix["Imgur_unix.transport<br/>(cohttp-lwt-unix + TLS)"]
-  transport -.-> mock["your own / test mock"]
+  app[Your code] --> img["Imgur.Image.upload …<br/>(returns 'a Request.t)"]
+  img --> run{{"run"}}
+  run --> unix["Imgur_unix.run<br/>(cohttp-lwt-unix + TLS)"]
+  run -.-> own["your own runner:<br/>Request.to_http → send → Request.parse"]
   unix --> api[(api.imgur.com)]
+  own -.-> api
 ```
 
-The core `imgur` library doesn't do any I/O. Requests go through a `transport`
-function, so you can plug in any HTTP client or a mock. The `imgur.unix`
-library provides one based on `cohttp-lwt-unix`.
+The core `imgur` library does no network I/O and doesn't depend on Lwt. Each
+API call is a value of type `'a Imgur.Request.t`: it knows how to build its
+HTTP request (`Request.to_http`) and how to interpret the response
+(`Request.parse`). The `imgur.unix` library sends calls with
+`cohttp-lwt-unix`. To use another HTTP client, or Eio/Async/blocking I/O, do
+those two steps around your own client:
+
+```ocaml
+let run conn r = Imgur.Request.parse r (my_send (Imgur.Request.to_http conn r))
+```
+
+Calls can be adapted with `Request.map` (and `Request.data` to decode Imgur's
+`"data"` field), which is how new endpoints are defined:
+
+```ocaml
+let delete id = Request.make ~meth:`DELETE ("image/" ^ id) |> Request.map ignore
+```
 
 ## Build
 
@@ -40,11 +54,8 @@ Add `imgur` and `imgur.unix` to your dune `libraries`.
 
 ```ocaml
 let () =
-  let conn =
-    Imgur.Connection.make ~transport:Imgur_unix.transport
-      (`Client_id "YOUR_CLIENT_ID")
-  in
-  match Lwt_main.run (Imgur.Image.upload_path "cat.gif" conn) with
+  let conn = Imgur.Connection.make (`Client_id "YOUR_CLIENT_ID") in
+  match Lwt_main.run (Imgur_unix.run conn (Imgur.Image.upload_path "cat.gif")) with
   | Ok image ->
       Printf.printf "%s (delete hash: %s)\n" image.link
         (Option.value image.deletehash ~default:"-")
@@ -57,7 +68,7 @@ Authentication is explicit:
 - `` `Bearer token `` uses an OAuth 2 access token, for anything tied to a
   user's account (uploading to the account, favoriting, deleting by ID).
 
-Every call returns `(_, Imgur.error) result Lwt.t`. HTTP status codes are
+`Imgur_unix.run` returns `(_, Imgur.error) result Lwt.t`. HTTP status codes are
 checked, and Imgur's error messages (including rate limiting) come back as
 `` `Api (status, message) ``.
 

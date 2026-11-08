@@ -1,4 +1,4 @@
 (test
  (name test_imgur)
  (package imgur)
- (libraries imgur alcotest alcotest-lwt lwt lwt.unix uri yojson))
+ (libraries imgur alcotest uri yojson))

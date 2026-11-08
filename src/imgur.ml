@@ -14,7 +14,7 @@ let field name = function
   | `Assoc fields -> List.assoc_opt name fields
   | _ -> None
 
-module Connection = struct
+module Http = struct
   type meth = [ `GET | `POST | `PUT | `DELETE ]
 
   type request = {
@@ -25,25 +25,30 @@ module Connection = struct
   }
 
   type response = { status : int; body : string }
-  type transport = request -> response Lwt.t
-  type body = { content_type : string; contents : string }
+end
 
-  type t = {
-    auth : auth;
-    base_uri : string;
-    user_agent : string;
-    transport : transport;
-  }
+module Connection = struct
+  type t = { auth : auth; base_uri : string; user_agent : string }
 
   let imgur_api_version = "3"
 
-  let make ?(user_agent = "ocaml-imgur") ~transport auth =
+  let make ?(user_agent = "ocaml-imgur") auth =
     {
       auth;
       base_uri = "https://api.imgur.com/" ^ imgur_api_version ^ "/";
       user_agent;
-      transport;
     }
+end
+
+module Request = struct
+  type body = { content_type : string; contents : string }
+
+  type 'a t = {
+    meth : Http.meth;
+    endpoint : string;
+    body : body option;
+    parse : Http.response -> ('a, error) result;
+  }
 
   let json_body json =
     { content_type = "application/json"; contents = Yojson.Safe.to_string json }
@@ -69,7 +74,7 @@ module Connection = struct
         | Some (`List (e :: _)) -> as_string (field "detail" e)
         | _ -> None)
 
-  let check_response ~expect (resp : response) =
+  let check_response ~expect (resp : Http.response) =
     let api_error json =
       Option.map (fun msg -> `Api (resp.status, msg)) (error_message json)
     in
@@ -88,22 +93,6 @@ module Connection = struct
     | Error msg when resp.status = expect -> Error (`Json msg)
     | Error _ -> Error (`Http (resp.status, resp.body))
 
-  let make_request ?(meth = `GET) ?body ?(expect = 200) endpoint handle =
-    let content_type, contents =
-      match body with
-      | Some { content_type; contents } ->
-          ([ ("Content-Type", content_type) ], contents)
-      | None -> ([], "")
-    in
-    let headers =
-      ("Authorization", auth_header handle.auth)
-      :: ("User-Agent", handle.user_agent)
-      :: content_type
-    in
-    let uri = Uri.of_string (handle.base_uri ^ endpoint) in
-    Lwt.map (check_response ~expect)
-      (handle.transport { meth; uri; headers; body = contents })
-
   let decode_data decode json =
     match field "data" json with
     | None -> Error (`Json "response has no \"data\" field")
@@ -118,10 +107,35 @@ module Connection = struct
         | exception Yojson.Safe.Util.Type_error (msg, _) -> Error (`Json msg)
         | exception Failure msg -> Error (`Json msg))
 
-  let request_data ?meth ?body ?expect decode endpoint handle =
-    Lwt_result.bind_result
-      (make_request ?meth ?body ?expect endpoint handle)
-      (decode_data decode)
+  let make ?(meth = `GET) ?body ?(expect = 200) endpoint =
+    { meth; endpoint; body; parse = check_response ~expect }
+
+  let map f r = { r with parse = (fun resp -> Result.map f (r.parse resp)) }
+
+  let data decode r =
+    {
+      r with
+      parse = (fun resp -> Result.bind (r.parse resp) (decode_data decode));
+    }
+
+  let to_http (conn : Connection.t) r : Http.request =
+    let content_type, contents =
+      match r.body with
+      | Some { content_type; contents } ->
+          ([ ("Content-Type", content_type) ], contents)
+      | None -> ([], "")
+    in
+    {
+      meth = r.meth;
+      uri = Uri.of_string (conn.base_uri ^ r.endpoint);
+      headers =
+        ("Authorization", auth_header conn.auth)
+        :: ("User-Agent", conn.user_agent)
+        :: content_type;
+      body = contents;
+    }
+
+  let parse r resp = r.parse resp
 end
 
 module Multipart = struct
@@ -151,7 +165,7 @@ module Multipart = struct
   let sanitize =
     String.map (function '"' | '\r' | '\n' | '\\' -> '_' | c -> c)
 
-  let encode parts : Connection.body =
+  let encode parts : Request.body =
     let b = boundary (Random.State.make_self_init ()) parts in
     let size =
       List.fold_left (fun n p -> n + String.length p.contents + 200) 0 parts
@@ -205,9 +219,9 @@ module Image = struct
   [@@deriving yojson] [@@yojson.allow_extra_fields]
 
   let upload_body body =
-    Connection.request_data ~meth:`POST ~body t_of_yojson "upload"
+    Request.make ~meth:`POST ~body "upload" |> Request.data t_of_yojson
 
-  let upload ?(filename = "image") data handle =
+  let upload ?(filename = "image") data =
     upload_body
       (Multipart.encode
          [
@@ -224,29 +238,25 @@ module Image = struct
              contents = "file";
            };
          ])
-      handle
 
-  let upload_path path handle =
-    upload ~filename:(Filename.basename path) (load_file path) handle
+  let upload_path path =
+    upload ~filename:(Filename.basename path) (load_file path)
 
-  let upload_url url handle =
+  let upload_url url =
     upload_body
-      (Connection.json_body
+      (Request.json_body
          (`Assoc [ ("image", `String url); ("type", `String "url") ]))
-      handle
 
-  let delete id handle =
-    Lwt_result.map ignore
-      (Connection.make_request ~meth:`DELETE ("image/" ^ id) handle)
+  let delete id =
+    Request.make ~meth:`DELETE ("image/" ^ id) |> Request.map ignore
 
-  let favorite id handle =
+  let favorite id =
     let decode = function
       | `String "favorited" -> `Favorited
       | `String "unfavorited" -> `Unfavorited
       | json ->
           failwith ("unexpected favorite result: " ^ Yojson.Safe.to_string json)
     in
-    Connection.request_data ~meth:`POST decode
-      ("image/" ^ id ^ "/favorite")
-      handle
+    Request.make ~meth:`POST ("image/" ^ id ^ "/favorite")
+    |> Request.data decode
 end

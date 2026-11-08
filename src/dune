@@ -1,6 +1,6 @@
 (library
  (name imgur)
  (public_name imgur)
- (libraries lwt uri yojson ppx_yojson_conv_lib)
+ (libraries uri yojson ppx_yojson_conv_lib)
  (preprocess
   (pps ppx_yojson_conv)))
