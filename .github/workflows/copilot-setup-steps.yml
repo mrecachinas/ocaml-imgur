@@ -26,7 +26,7 @@ jobs:
 
       - name: Install dependencies and dev tools
         run: |
-          opam install -y . --deps-only --with-test
+          opam install -y . --deps-only --with-test --with-doc
           opam install -y ocamlformat.0.29.0
 
       # Put the switch's binaries (dune, ocamlformat, ...) on PATH so the agent

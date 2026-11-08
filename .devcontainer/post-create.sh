@@ -10,7 +10,7 @@ opam update -y
 # Install from the opam file rather than `.` so opam doesn't shell out to git,
 # which fails when the workspace is a git worktree whose `.git` points outside
 # the container.
-opam install -y --deps-only --with-test ./imgur.opam
+opam install -y --deps-only --with-test --with-doc ./imgur.opam
 opam install -y ocaml-lsp-server ocamlformat.0.29.0
 
 # Devcontainers bypass the image's `opam exec` entrypoint, so load the switch
