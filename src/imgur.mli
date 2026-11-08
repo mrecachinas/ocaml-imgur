@@ -97,6 +97,17 @@ module Connection : sig
   val decode_data : (Yojson.Safe.t -> 'a) -> Yojson.Safe.t -> ('a, error) result
   (** [decode_data f json] applies [f] to the ["data"] field of an Imgur
       response. Decoding failures are returned as [`Json]. *)
+
+  val request_data :
+    ?meth:meth ->
+    ?body:body ->
+    ?expect:int ->
+    (Yojson.Safe.t -> 'a) ->
+    string ->
+    t ->
+    ('a, error) result Lwt.t
+  (** [request_data decode endpoint conn] is {!make_request} followed by
+      {!decode_data}. *)
 end
 
 (** Image upload and management. *)

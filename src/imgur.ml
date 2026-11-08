@@ -117,6 +117,11 @@ module Connection = struct
             Error (`Json (Printexc.to_string exn))
         | exception Yojson.Safe.Util.Type_error (msg, _) -> Error (`Json msg)
         | exception Failure msg -> Error (`Json msg))
+
+  let request_data ?meth ?body ?expect decode endpoint handle =
+    Lwt_result.bind_result
+      (make_request ?meth ?body ?expect endpoint handle)
+      (decode_data decode)
 end
 
 module Multipart = struct
@@ -199,10 +204,8 @@ module Image = struct
   }
   [@@deriving yojson] [@@yojson.allow_extra_fields]
 
-  let upload_body body handle =
-    Lwt.map
-      (fun r -> Result.bind r (Connection.decode_data t_of_yojson))
-      (Connection.make_request ~meth:`POST ~body "upload" handle)
+  let upload_body body =
+    Connection.request_data ~meth:`POST ~body t_of_yojson "upload"
 
   let upload ?(filename = "image") data handle =
     upload_body
@@ -233,7 +236,7 @@ module Image = struct
       handle
 
   let delete id handle =
-    Lwt.map (Result.map ignore)
+    Lwt_result.map ignore
       (Connection.make_request ~meth:`DELETE ("image/" ^ id) handle)
 
   let favorite id handle =
@@ -243,7 +246,7 @@ module Image = struct
       | json ->
           failwith ("unexpected favorite result: " ^ Yojson.Safe.to_string json)
     in
-    Lwt.map
-      (fun r -> Result.bind r (Connection.decode_data decode))
-      (Connection.make_request ~meth:`POST ("image/" ^ id ^ "/favorite") handle)
+    Connection.request_data ~meth:`POST decode
+      ("image/" ^ id ^ "/favorite")
+      handle
 end
