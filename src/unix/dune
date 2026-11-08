@@ -1,0 +1,4 @@
+(library
+ (name imgur_unix)
+ (public_name imgur.unix)
+ (libraries imgur lwt cohttp cohttp-lwt cohttp-lwt-unix))

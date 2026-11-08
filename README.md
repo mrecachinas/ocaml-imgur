@@ -1,55 +1,99 @@
-OCaml bindings for Imgur API
-============================
+OCaml bindings for the Imgur API
+================================
+
+OCaml bindings for [Imgur's REST API v3](https://apidocs.imgur.com/), using Lwt.
+
+> **Heads up:** Imgur has stopped accepting new API client registrations
+> (`api.imgur.com/oauth2/addclient` redirects to the homepage), and Imgur is
+> unavailable in the UK. Existing client IDs and tokens still work.
+
+So far the library covers image upload, delete and favorite.
+
+```mermaid
+flowchart LR
+  app[Your code] --> img["Imgur.Image<br/>(typed results)"]
+  img --> conn["Imgur.Connection<br/>(auth, status checks)"]
+  conn --> transport{{transport}}
+  transport --> unix["Imgur_unix.transport<br/>(cohttp-lwt-unix + TLS)"]
+  transport -.-> mock["your own / test mock"]
+  unix --> api[(api.imgur.com)]
+```
+
+The core `imgur` library doesn't do any I/O. Requests go through a `transport`
+function, so you can plug in any HTTP client or a mock. The `imgur.unix`
+library provides one based on `cohttp-lwt-unix`.
 
 ## Build
 
 Requires OCaml >= 4.14 and [opam](https://opam.ocaml.org/).
 
 ```bash
-opam install . --deps-only --with-test
+opam install . --deps-only --with-test --with-doc
 dune build
 dune test
+dune build @doc   # API docs in _build/default/_doc/_html
 ```
 
-## Example
+## Library usage
 
-```bash
+Add `imgur` and `imgur.unix` to your dune `libraries`.
+
+```ocaml
+let () =
+  let conn =
+    Imgur.Connection.make ~transport:Imgur_unix.transport
+      (`Client_id "YOUR_CLIENT_ID")
+  in
+  match Lwt_main.run (Imgur.Image.upload_path "cat.gif" conn) with
+  | Ok image ->
+      Printf.printf "%s (delete hash: %s)\n" image.link
+        (Option.value image.deletehash ~default:"-")
+  | Error e -> prerr_endline (Imgur.error_to_string e)
+```
+
+Authentication is explicit:
+
+- `` `Client_id id `` uploads anonymously and reads public data.
+- `` `Bearer token `` uses an OAuth 2 access token, for anything tied to a
+  user's account (uploading to the account, favoriting, deleting by ID).
+
+Every call returns `(_, Imgur.error) result Lwt.t`. HTTP status codes are
+checked, and Imgur's error messages (including rate limiting) come back as
+`` `Api (status, message) ``.
+
+## Command-line tool
+
+`imgur <image-path>` uploads an image and prints the decoded response.
+`IMGUR_TOKEN` (an OAuth token, uploads to your account) takes precedence over
+`IMGUR_KEY` (a client ID, uploads anonymously).
+
+```console
 $ export IMGUR_KEY=<IMGUR CLIENT ID>
 $ dune exec imgur -- path/to/image.gif
 {
-  "data": {
-    "id": "lwyNSJO",
-    "title": null,
-    "description": null,
-    "datetime": 1503860087,
-    "type": "image/gif",
-    "animated": true,
-    "width": 400,
-    "height": 250,
-    "size": 232145,
-    "views": 0,
-    "bandwidth": 0,
-    "vote": null,
-    "favorite": false,
-    "nsfw": null,
-    "section": null,
-    "account_url": null,
-    "account_id": 0,
-    "is_ad": false,
-    "in_most_viral": false,
-    "tags": [],
-    "ad_type": 0,
-    "ad_url": "",
-    "in_gallery": false,
-    "deletehash": "qZGLUn7766XT6xE",
-    "name": "",
-    "mp4": "http://i.imgur.com/lwyNSJO.mp4",
-    "gifv": "http://i.imgur.com/lwyNSJO.gifv",
-    "mp4_size": 0,
-    "link": "http://i.imgur.com/lwyNSJO.gif",
-    "looping": true
-  },
-  "success": true,
-  "status": 200
+  "id": "lwyNSJO",
+  "title": null,
+  "description": null,
+  "datetime": 1503860087,
+  "type": "image/gif",
+  "animated": true,
+  "width": 400,
+  "height": 250,
+  "size": 232145,
+  "views": 0,
+  "deletehash": "qZGLUn7766XT6xE",
+  "name": "",
+  "link": "http://i.imgur.com/lwyNSJO.gif",
+  "mp4": "http://i.imgur.com/lwyNSJO.mp4",
+  "gifv": "http://i.imgur.com/lwyNSJO.gifv",
+  "favorite": false,
+  "nsfw": null
 }
+```
+
+Errors go to stderr, and the exit status is 1:
+
+```console
+$ IMGUR_KEY=bogus dune exec imgur -- path/to/image.gif
+imgur: Imgur API error (HTTP 429): Too Many Requests
 ```
