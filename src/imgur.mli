@@ -97,8 +97,11 @@ module Request : sig
   (** [map f r] applies [f] to the result of [r]. *)
 
   val data : (Yojson.Safe.t -> 'a) -> Yojson.Safe.t t -> 'a t
-  (** [data decode r] applies [decode] to the ["data"] field of the response.
-      Decoding failures (exceptions raised by [decode]) become [`Json]. *)
+  (** [data decode r] applies [decode] to the ["data"] field of the response. A
+      missing ["data"] field, and the exceptions [decode] raises for malformed
+      input ([Of_yojson_error] from [ppx_yojson_conv],
+      [Yojson.Safe.Util.Type_error], [Failure], [Invalid_argument] and
+      [Not_found]), become [`Json]. Other exceptions propagate. *)
 
   val to_http : Connection.t -> _ t -> Http.request
   (** The HTTP request to send for a call. *)
@@ -130,7 +133,10 @@ module Image : sig
     favorite : bool;
     nsfw : bool option;
   }
-  (** An image, as returned by Imgur. Unknown fields are ignored. *)
+  (** An image, as returned by Imgur. Unknown fields are ignored.
+
+      Integer fields use OCaml's native [int], so decoding assumes a 64-bit
+      platform. On 32-bit targets, current timestamps overflow [int]. *)
 
   val t_of_yojson : Yojson.Safe.t -> t
   val yojson_of_t : t -> Yojson.Safe.t
@@ -150,7 +156,9 @@ module Image : sig
   val delete : string -> unit Request.t
   (** [delete id] deletes an image. Pass the image's [deletehash] to delete an
       anonymous upload (any auth works), or its [id] with [`Bearer] auth to
-      delete an image on the user's account. *)
+      delete an image on the user's account. Succeeds only when Imgur
+      acknowledges the deletion with ["data": true]. Any other ["data"] value is
+      a [`Json] error. *)
 
   val favorite : string -> [ `Favorited | `Unfavorited ] Request.t
   (** [favorite id] toggles the favorite flag on an image and returns the new

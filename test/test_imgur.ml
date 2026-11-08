@@ -191,6 +191,21 @@ let test_data_missing () =
   | Error (`Json _) -> ()
   | _ -> Alcotest.fail "expected a `Json error"
 
+let test_data_exceptions () =
+  let body = envelope {|{"a":1}|} in
+  let assoc key = function
+    | `Assoc fields -> List.assoc key fields
+    | _ -> raise Not_found
+  in
+  let data decode = parse ~body (Request.make "x" |> Request.data decode) in
+  Alcotest.(check (result_t json_t)) "present" (Ok (`Int 1)) (data (assoc "a"));
+  (match data (assoc "missing") with
+  | Error (`Json _) -> ()
+  | _ -> Alcotest.fail "Not_found: expected a `Json error");
+  match data (fun _ -> Option.get None) with
+  | Error (`Json _) -> ()
+  | _ -> Alcotest.fail "Invalid_argument: expected a `Json error"
+
 (* Image *)
 
 let test_decode_image () =
@@ -276,6 +291,15 @@ let test_delete_error () =
          {|{"data":{"error":"Unable to find an image with the id, abc123"},"success":false,"status":404}|}
        (Image.delete "abc123"))
 
+let check_json_error name = function
+  | Error (`Json _) -> ()
+  | _ -> Alcotest.failf "%s: expected a `Json error" name
+
+let test_delete_unconfirmed () =
+  let r = Image.delete "abc123" in
+  check_json_error "no data" (parse ~body:"{}" r);
+  check_json_error "data false" (parse ~body:(envelope "false") r)
+
 let test_favorite () =
   let r = Image.favorite "abc123" in
   Alcotest.(check bool)
@@ -314,6 +338,7 @@ let () =
           test_case "map composes" `Quick test_map;
           test_case "map keeps errors" `Quick test_map_keeps_error;
           test_case "data needs a data field" `Quick test_data_missing;
+          test_case "data maps decoder exceptions" `Quick test_data_exceptions;
         ] );
       ( "image",
         [
@@ -323,6 +348,7 @@ let () =
           test_case "upload_url" `Quick test_upload_url;
           test_case "delete uses DELETE" `Quick test_delete;
           test_case "delete error" `Quick test_delete_error;
+          test_case "delete requires data true" `Quick test_delete_unconfirmed;
           test_case "favorite" `Quick test_favorite;
         ] );
     ]

@@ -31,15 +31,19 @@ let run conn r = Imgur.Request.parse r (my_send (Imgur.Request.to_http conn r))
 ```
 
 Calls can be adapted with `Request.map` (and `Request.data` to decode Imgur's
-`"data"` field), which is how new endpoints are defined:
+`"data"` field), which is how new endpoints are defined. For example, fetching
+an image's details:
 
 ```ocaml
-let delete id = Request.make ~meth:`DELETE ("image/" ^ id) |> Request.map ignore
+let get_image id =
+  Imgur.Request.make ("image/" ^ id) |> Imgur.Request.data Imgur.Image.t_of_yojson
 ```
 
 ## Build
 
-Requires OCaml >= 4.14 and [opam](https://opam.ocaml.org/).
+Requires OCaml >= 4.14 on a 64-bit platform, and [opam](https://opam.ocaml.org/).
+Decoded timestamps and sizes use OCaml's native `int`, which is too small for
+current Unix timestamps on 32-bit targets.
 
 ```bash
 opam install . --deps-only --with-test --with-doc

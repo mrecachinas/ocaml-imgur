@@ -105,7 +105,9 @@ module Request = struct
         | exception Ppx_yojson_conv_lib.Yojson_conv.Of_yojson_error (exn, _) ->
             Error (`Json (Printexc.to_string exn))
         | exception Yojson.Safe.Util.Type_error (msg, _) -> Error (`Json msg)
-        | exception Failure msg -> Error (`Json msg))
+        | exception Failure msg -> Error (`Json msg)
+        | exception Invalid_argument msg -> Error (`Json msg)
+        | exception Not_found -> Error (`Json "missing value in \"data\""))
 
   let make ?(meth = `GET) ?body ?(expect = 200) endpoint =
     { meth; endpoint; body; parse = check_response ~expect }
@@ -248,7 +250,12 @@ module Image = struct
          (`Assoc [ ("image", `String url); ("type", `String "url") ]))
 
   let delete id =
-    Request.make ~meth:`DELETE ("image/" ^ id) |> Request.map ignore
+    let decode = function
+      | `Bool true -> ()
+      | json ->
+          failwith ("unexpected delete result: " ^ Yojson.Safe.to_string json)
+    in
+    Request.make ~meth:`DELETE ("image/" ^ id) |> Request.data decode
 
   let favorite id =
     let decode = function
