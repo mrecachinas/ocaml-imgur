@@ -52,6 +52,8 @@ dune test
 dune build @doc   # API docs in _build/default/_doc/_html
 ```
 
+Alternatively, open the repo in the included [dev container](.devcontainer/devcontainer.json), which installs OCaml 5.4, the project's dependencies, `ocaml-lsp-server`, and `ocamlformat`.
+
 ## Library usage
 
 Add `imgur` and `imgur.unix` to your dune `libraries`.
