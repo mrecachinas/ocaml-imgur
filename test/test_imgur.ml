@@ -200,6 +200,23 @@ let test_invalid_json _ () =
   | Error (`Json _) -> ()
   | _ -> Alcotest.fail "expected a `Json error"
 
+let test_decode_data_exceptions () =
+  let json = Yojson.Safe.from_string (envelope {|{"a":1}|}) in
+  let assoc key = function
+    | `Assoc fields -> List.assoc key fields
+    | _ -> raise Not_found
+  in
+  Alcotest.(check (result_t json_t))
+    "present"
+    (Ok (`Int 1))
+    (Connection.decode_data (assoc "a") json);
+  (match Connection.decode_data (assoc "missing") json with
+  | Error (`Json _) -> ()
+  | _ -> Alcotest.fail "Not_found: expected a `Json error");
+  match Connection.decode_data (fun _ -> Option.get None) json with
+  | Error (`Json _) -> ()
+  | _ -> Alcotest.fail "Invalid_argument: expected a `Json error"
+
 (* Image *)
 
 let test_decode_image () =
@@ -302,6 +319,21 @@ let test_delete_error _ () =
     (Error (`Api (404, "Unable to find an image with the id, abc123")))
     result
 
+let check_json_error name = function
+  | Error (`Json _) -> ()
+  | _ -> Alcotest.failf "%s: expected a `Json error" name
+
+let test_delete_unconfirmed _ () =
+  let open Lwt.Syntax in
+  let delete body =
+    let conn, _ = mock ~body () in
+    Image.delete "abc123" conn
+  in
+  let* empty = delete "{}" in
+  check_json_error "no data" empty;
+  let+ refused = delete (envelope "false") in
+  check_json_error "data false" refused
+
 let test_favorite _ () =
   let conn, requests =
     mock ~auth:(`Bearer "token") ~body:(envelope {|"favorited"|}) ()
@@ -341,6 +373,8 @@ let () =
                test_unexpected_status;
              Alcotest_lwt.test_case "invalid JSON" `Quick test_invalid_json;
              Alcotest_lwt.test_case "decode error" `Quick test_decode_error;
+             Alcotest_lwt.test_case_sync "decode_data exceptions" `Quick
+               test_decode_data_exceptions;
            ] );
          ( "image",
            [
@@ -350,6 +384,8 @@ let () =
              Alcotest_lwt.test_case "upload_url" `Quick test_upload_url;
              Alcotest_lwt.test_case "delete uses DELETE" `Quick test_delete;
              Alcotest_lwt.test_case "delete error" `Quick test_delete_error;
+             Alcotest_lwt.test_case "delete requires data true" `Quick
+               test_delete_unconfirmed;
              Alcotest_lwt.test_case "favorite" `Quick test_favorite;
            ] );
        ]

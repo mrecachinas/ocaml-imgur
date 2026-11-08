@@ -116,7 +116,9 @@ module Connection = struct
         | exception Ppx_yojson_conv_lib.Yojson_conv.Of_yojson_error (exn, _) ->
             Error (`Json (Printexc.to_string exn))
         | exception Yojson.Safe.Util.Type_error (msg, _) -> Error (`Json msg)
-        | exception Failure msg -> Error (`Json msg))
+        | exception Failure msg -> Error (`Json msg)
+        | exception Invalid_argument msg -> Error (`Json msg)
+        | exception Not_found -> Error (`Json "missing value in \"data\""))
 end
 
 module Multipart = struct
@@ -233,7 +235,13 @@ module Image = struct
       handle
 
   let delete id handle =
-    Lwt.map (Result.map ignore)
+    let decode = function
+      | `Bool true -> ()
+      | json ->
+          failwith ("unexpected delete result: " ^ Yojson.Safe.to_string json)
+    in
+    Lwt.map
+      (fun r -> Result.bind r (Connection.decode_data decode))
       (Connection.make_request ~meth:`DELETE ("image/" ^ id) handle)
 
   let favorite id handle =

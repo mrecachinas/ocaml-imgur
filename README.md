@@ -25,7 +25,9 @@ library provides one based on `cohttp-lwt-unix`.
 
 ## Build
 
-Requires OCaml >= 4.14 and [opam](https://opam.ocaml.org/).
+Requires OCaml >= 4.14 on a 64-bit platform, and [opam](https://opam.ocaml.org/).
+Decoded timestamps and sizes use OCaml's native `int`, which is too small for
+current Unix timestamps on 32-bit targets.
 
 ```bash
 opam install . --deps-only --with-test --with-doc
