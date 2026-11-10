@@ -247,7 +247,7 @@ let test_upload () =
     "link" "http://i.imgur.com/lwyNSJO.gif" (get_ok (parse r)).link;
   let req = to_http r in
   check_meth "POST" req;
-  check_uri (api ^ "upload") req;
+  check_uri (api ^ "image") req;
   check_upload_parts ~filename:"image" ~contents:data req
 
 let test_upload_path () =
@@ -263,7 +263,7 @@ let test_upload_path () =
 let test_upload_url () =
   let req = to_http (Image.upload_url "https://example.com/cat.gif") in
   check_meth "POST" req;
-  check_uri (api ^ "upload") req;
+  check_uri (api ^ "image") req;
   Alcotest.(check (option string))
     "content-type" (Some "application/json")
     (header "Content-Type" req);
@@ -294,6 +294,42 @@ let test_delete_error () =
 let check_json_error name = function
   | Error (`Json _) -> ()
   | _ -> Alcotest.failf "%s: expected a `Json error" name
+
+let test_image_completion () =
+  let r = Image.get "abc/def?#" in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "image/abc%2Fdef%3F%23") (to_http r);
+  let image = get_ok (parse r) in
+  Alcotest.(check (option int)) "bandwidth" (Some 0) image.bandwidth;
+  Alcotest.(check (option bool)) "looping" (Some true) image.looping;
+  Alcotest.(check (option bool)) "in gallery" (Some false) image.in_gallery;
+  Alcotest.(check (option int)) "missing mp4 size" None image.mp4_size;
+  let r = Image.update ~title:"" ~description:"a & b" "abc" in
+  check_meth "POST" (to_http r);
+  check_uri (api ^ "image/abc") (to_http r);
+  Alcotest.check json_t "metadata"
+    (`Assoc [ ("title", `String ""); ("description", `String "a & b") ])
+    (Yojson.Safe.from_string (to_http r).body);
+  Alcotest.check unit_result "updated" (Ok ()) (parse ~body:(envelope "true") r);
+  check_json_error "update false" (parse ~body:(envelope "false") r)
+
+let test_upload_metadata () =
+  let req = to_http (Image.upload ~title:"title" ~description:"" "bytes") in
+  let parts = multipart_parts req in
+  Alcotest.(check int) "four parts" 4 (List.length parts);
+  Alcotest.(check (pair string string))
+    "title part"
+    ("Content-Disposition: form-data; name=\"title\"", "title")
+    (List.nth parts 2);
+  Alcotest.(check (pair string string))
+    "description part"
+    ("Content-Disposition: form-data; name=\"description\"", "")
+    (List.nth parts 3);
+  let req =
+    to_http (Image.upload_url ~title:"url title" "https://example.com/a")
+  in
+  Alcotest.check json_t "URL metadata" (`String "url title")
+    Yojson.Safe.Util.(member "title" (Yojson.Safe.from_string req.body))
 
 let test_delete_unconfirmed () =
   let r = Image.delete "abc123" in
@@ -343,6 +379,8 @@ let () =
       ( "image",
         [
           test_case "decode" `Quick test_decode_image;
+          test_case "get and update" `Quick test_image_completion;
+          test_case "upload metadata" `Quick test_upload_metadata;
           test_case "upload" `Quick test_upload;
           test_case "upload_path" `Quick test_upload_path;
           test_case "upload_url" `Quick test_upload_url;

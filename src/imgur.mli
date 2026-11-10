@@ -132,6 +132,12 @@ module Image : sig
     gifv : string option;
     favorite : bool;
     nsfw : bool option;
+    bandwidth : int option;
+    section : string option;
+    mp4_size : int option;
+    looping : bool option;
+    vote : string option;
+    in_gallery : bool option;
   }
   (** An image, as returned by Imgur. Unknown fields are ignored.
 
@@ -141,17 +147,30 @@ module Image : sig
   val t_of_yojson : Yojson.Safe.t -> t
   val yojson_of_t : t -> Yojson.Safe.t
 
-  val upload : ?filename:string -> string -> t Request.t
+  val upload :
+    ?filename:string ->
+    ?title:string ->
+    ?description:string ->
+    string ->
+    t Request.t
   (** [upload data] uploads raw image bytes as [multipart/form-data]. With
       [`Client_id] auth the upload is anonymous. With [`Bearer] auth it's added
       to the user's account. [filename] defaults to ["image"]. *)
 
-  val upload_path : string -> t Request.t
+  val upload_path :
+    ?title:string -> ?description:string -> string -> t Request.t
   (** [upload_path path] reads [path] and uploads it like {!upload}. The file is
       read immediately; raises [Sys_error] if it can't be. *)
 
-  val upload_url : string -> t Request.t
+  val upload_url : ?title:string -> ?description:string -> string -> t Request.t
   (** [upload_url url] asks Imgur to fetch and store the image at [url]. *)
+
+  val get : string -> t Request.t
+  (** Fetch an image by ID. *)
+
+  val update : ?title:string -> ?description:string -> string -> unit Request.t
+  (** Update metadata using an image ID with OAuth, or an anonymous delete hash.
+      Omitted fields are left unchanged; an empty string clears a field. *)
 
   val delete : string -> unit Request.t
   (** [delete id] deletes an image. Pass the image's [deletehash] to delete an

@@ -14,6 +14,23 @@ let field name = function
   | `Assoc fields -> List.assoc_opt name fields
   | _ -> None
 
+let path_segment = Uri.pct_encode ~component:(`Custom (`Path, "", "/?#"))
+
+let string_fields fields =
+  List.filter_map
+    (fun (name, value) -> Option.map (fun v -> (name, `String v)) value)
+    fields
+
+let confirmed = function
+  | `Bool true -> ()
+  | json -> failwith ("unexpected result: " ^ Yojson.Safe.to_string json)
+
+let favorite_result = function
+  | `String "favorited" -> `Favorited
+  | `String "unfavorited" -> `Unfavorited
+  | json ->
+      failwith ("unexpected favorite result: " ^ Yojson.Safe.to_string json)
+
 module Http = struct
   type meth = [ `GET | `POST | `PUT | `DELETE ]
 
@@ -217,53 +234,75 @@ module Image = struct
     gifv : string option; [@default None]
     favorite : bool; [@default false]
     nsfw : bool option; [@default None]
+    bandwidth : int option; [@default None]
+    section : string option; [@default None]
+    mp4_size : int option; [@default None]
+    looping : bool option; [@default None]
+    vote : string option; [@default None]
+    in_gallery : bool option; [@default None]
   }
   [@@deriving yojson] [@@yojson.allow_extra_fields]
 
   let upload_body body =
-    Request.make ~meth:`POST ~body "upload" |> Request.data t_of_yojson
+    Request.make ~meth:`POST ~body "image" |> Request.data t_of_yojson
 
-  let upload ?(filename = "image") data =
+  let upload ?(filename = "image") ?title ?description data =
     upload_body
       (Multipart.encode
-         [
-           {
-             name = "image";
-             filename = Some filename;
-             content_type = Some "application/octet-stream";
-             contents = data;
-           };
-           {
-             name = "type";
-             filename = None;
-             content_type = None;
-             contents = "file";
-           };
-         ])
+         ([
+            {
+              Multipart.name = "image";
+              filename = Some filename;
+              content_type = Some "application/octet-stream";
+              contents = data;
+            };
+            {
+              name = "type";
+              filename = None;
+              content_type = None;
+              contents = "file";
+            };
+          ]
+         @ List.map
+             (fun (name, contents) ->
+               {
+                 Multipart.name;
+                 filename = None;
+                 content_type = None;
+                 contents;
+               })
+             (List.filter_map
+                (fun (name, value) -> Option.map (fun v -> (name, v)) value)
+                [ ("title", title); ("description", description) ])))
 
-  let upload_path path =
-    upload ~filename:(Filename.basename path) (load_file path)
+  let upload_path ?title ?description path =
+    upload ~filename:(Filename.basename path) ?title ?description
+      (load_file path)
 
-  let upload_url url =
+  let upload_url ?title ?description url =
     upload_body
       (Request.json_body
-         (`Assoc [ ("image", `String url); ("type", `String "url") ]))
+         (`Assoc
+            ([ ("image", `String url); ("type", `String "url") ]
+            @ string_fields [ ("title", title); ("description", description) ])))
+
+  let get id =
+    Request.make ("image/" ^ path_segment id) |> Request.data t_of_yojson
+
+  let update ?title ?description id =
+    Request.make ~meth:`POST
+      ~body:
+        (Request.json_body
+           (`Assoc
+              (string_fields [ ("title", title); ("description", description) ])))
+      ("image/" ^ path_segment id)
+    |> Request.data confirmed
 
   let delete id =
-    let decode = function
-      | `Bool true -> ()
-      | json ->
-          failwith ("unexpected delete result: " ^ Yojson.Safe.to_string json)
-    in
-    Request.make ~meth:`DELETE ("image/" ^ id) |> Request.data decode
+    Request.make ~meth:`DELETE ("image/" ^ path_segment id)
+    |> Request.data confirmed
 
   let favorite id =
-    let decode = function
-      | `String "favorited" -> `Favorited
-      | `String "unfavorited" -> `Unfavorited
-      | json ->
-          failwith ("unexpected favorite result: " ^ Yojson.Safe.to_string json)
-    in
-    Request.make ~meth:`POST ("image/" ^ id ^ "/favorite")
-    |> Request.data decode
+    Request.make ~meth:`POST ("image/" ^ path_segment id ^ "/favorite")
+    |> Request.data favorite_result
 end
