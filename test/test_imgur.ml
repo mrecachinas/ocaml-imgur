@@ -545,10 +545,186 @@ let test_gallery_tags () =
   let page = get_ok (parse ~body:(envelope data) r) in
   Alcotest.(check int) "tag items" 2 (List.length page.items)
 
+(* Comment, Account and OAuth *)
+
+let comment_json =
+  {|{"id":42,"image_id":"lwyNSJO","comment":"a comment","author":"example",
+     "author_id":7,"datetime":1503860087,"points":2,"extra":true}|}
+
+let test_comment_reads () =
+  let r = Comment.get 42 in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "comment/42") (to_http r);
+  let comment = get_ok (parse ~body:(envelope comment_json) r) in
+  Alcotest.(check int) "id" 42 comment.id;
+  Alcotest.(check (float 0.001)) "integer points" 2. comment.points;
+  Alcotest.(check int) "default children" 0 (List.length comment.children);
+  let r = Comment.replies 42 in
+  check_uri (api ^ "comment/42/replies") (to_http r);
+  let fields =
+    Yojson.Safe.Util.to_assoc (Yojson.Safe.from_string comment_json)
+  in
+  let data =
+    Yojson.Safe.to_string
+      (`Assoc
+         (("children", `List [ Yojson.Safe.from_string comment_json ]) :: fields))
+  in
+  let thread = get_ok (parse ~body:(envelope data) r) in
+  Alcotest.(check int) "reply tree" 1 (List.length thread.children);
+  check_json_error "malformed comment" (parse ~body:(envelope "{}") r)
+
+let test_comment_writes () =
+  let r = Comment.create ~parent_id:42 ~image_id:"image1" "a & b\nreply" in
+  check_meth "POST" (to_http r);
+  check_uri (api ^ "comment") (to_http r);
+  check_form
+    [ ("image_id", "image1"); ("comment", "a & b\nreply"); ("parent_id", "42") ]
+    (to_http r);
+  Alcotest.(check (result_t int))
+    "created ID" (Ok 43)
+    (parse ~body:(envelope {|{"id":43}|}) r);
+  check_form
+    [ ("image_id", "image1"); ("comment", "root") ]
+    (to_http (Comment.create ~image_id:"image1" "root"));
+  let r = Comment.delete 42 in
+  check_meth "DELETE" (to_http r);
+  check_uri (api ^ "comment/42") (to_http r);
+  Alcotest.check unit_result "deleted" (Ok ()) (parse ~body:(envelope "true") r);
+  List.iter
+    (fun (vote, name) ->
+      let r = Comment.vote 42 vote in
+      check_meth "POST" (to_http r);
+      check_uri (api ^ "comment/42/vote/" ^ name) (to_http r);
+      Alcotest.check unit_result "voted" (Ok ())
+        (parse ~body:(envelope "true") r);
+      check_json_error "vote not confirmed" (parse ~body:(envelope "false") r))
+    [ (`Up, "up"); (`Down, "down"); (`Veto, "veto") ]
+
+let account_json =
+  {|{"id":7,"url":"example","bio":null,"reputation":12,"created":1503860087,
+     "pro_expiration":false,"unknown":true}|}
+
+let test_account_model () =
+  let r = Account.get "example" in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "account/example") (to_http r);
+  let account = get_ok (parse ~body:(envelope account_json) r) in
+  Alcotest.(check (float 0.001)) "integer reputation" 12. account.reputation;
+  Alcotest.(check bool)
+    "boolean expiration" true
+    (account.pro_expiration = Some (Account.Flag false));
+  let fields =
+    Yojson.Safe.Util.to_assoc (Yojson.Safe.from_string account_json)
+    |> List.remove_assoc "pro_expiration"
+    |> List.remove_assoc "reputation"
+  in
+  let data =
+    `Assoc
+      (("pro_expiration", `Int 1800000000)
+      :: ("reputation", `Float 12.5)
+      :: fields)
+  in
+  let account =
+    get_ok (parse ~body:(envelope (Yojson.Safe.to_string data)) r)
+  in
+  Alcotest.(check bool)
+    "timestamp expiration" true
+    (account.pro_expiration = Some (Account.Timestamp 1800000000));
+  Alcotest.(check (float 0.001)) "float reputation" 12.5 account.reputation;
+  let bad = `Assoc (("pro_expiration", `String "bad") :: fields) in
+  check_json_error "invalid expiration"
+    (parse ~body:(envelope (Yojson.Safe.to_string bad)) r);
+  List.iter
+    (fun expiration ->
+      Alcotest.(check bool)
+        "expiration round trip" true
+        (Account.pro_expiration_of_yojson
+           (Account.yojson_of_pro_expiration expiration)
+        = expiration))
+    [ Account.Flag true; Account.Flag false; Account.Timestamp 1800000000 ]
+
+let test_account_lists_settings () =
+  let r = Account.images ~page:2 "me" in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "account/me/images/2") (to_http r);
+  Alcotest.(check int)
+    "images" 1
+    (List.length (get_ok (parse ~body:(envelope ("[" ^ image_json ^ "]")) r)));
+  let r = Account.albums ~page:3 "me" in
+  check_uri (api ^ "account/me/albums/3") (to_http r);
+  Alcotest.(check int)
+    "albums" 1
+    (List.length (get_ok (parse ~body:(envelope ("[" ^ album_json ^ "]")) r)));
+  let r = Account.favorites ~page:1 ~sort:`Oldest "example" in
+  check_uri (api ^ "account/example/favorites/1/oldest") (to_http r);
+  Alcotest.(check int)
+    "mixed favorites" 2
+    (List.length (get_ok (parse ~body:(envelope gallery_list_json) r)));
+  check_uri
+    (api ^ "account/example/favorites/0/newest")
+    (to_http (Account.favorites "example"));
+  let r = Account.settings () in
+  check_uri (api ^ "account/me/settings") (to_http r);
+  let data =
+    {|{"account_url":"example","email":null,"show_mature":false,
+    "pro_expiration":true,"active_emails":["example@invalid.test"],
+    "blocked_users":[{"blocked_id":8,"blocked_url":"other"}],"extra":true}|}
+  in
+  let settings = get_ok (parse ~body:(envelope data) r) in
+  Alcotest.(check (option bool)) "show mature" (Some false) settings.show_mature;
+  Alcotest.(check int) "blocked users" 1 (List.length settings.blocked_users);
+  Alcotest.(check bool)
+    "settings boolean expiration" true
+    (settings.pro_expiration = Some (Account.Flag true))
+
+let test_oauth_refresh () =
+  let r =
+    OAuth.refresh ~client_id:"test-client" ~client_secret:"test-secret"
+      ~refresh_token:"test-refresh+&" ()
+  in
+  let req = to_http ~auth:(`Bearer "unused") r in
+  check_meth "POST" req;
+  check_uri "https://api.imgur.com/oauth2/token" req;
+  Alcotest.(check (option string))
+    "no inherited auth" None
+    (header "Authorization" req);
+  check_form
+    [
+      ("refresh_token", "test-refresh+&");
+      ("client_id", "test-client");
+      ("client_secret", "test-secret");
+      ("grant_type", "refresh_token");
+    ]
+    req;
+  let body =
+    {|{"access_token":"test-access","expires_in":3600,"token_type":"bearer",
+    "refresh_token":"test-refresh-next","account_username":"example","account_id":7,"extra":true}|}
+  in
+  let token = get_ok (parse ~body r) in
+  Alcotest.(check string) "access token" "test-access" token.access_token;
+  Alcotest.(check int) "expiry" 3600 token.expires_in;
+  check_json_error "malformed token" (parse ~body:"{}" r);
+  check_json_error "invalid JSON token" (parse ~body:"not JSON" r);
+  (match parse ~status:400 ~body:{|{"error":"invalid_grant"}|} r with
+  | Error (`Http (400, _)) -> ()
+  | _ -> Alcotest.fail "expected OAuth HTTP error");
+  check_json_error "wrapped token" (parse ~body:(envelope body) r)
+
 let () =
   let open Alcotest in
   run "imgur"
     [
+      ( "comment",
+        [
+          test_case "reads and reply tree" `Quick test_comment_reads;
+          test_case "create delete and vote" `Quick test_comment_writes;
+        ] );
+      ( "account",
+        [
+          test_case "numeric and expiration decoding" `Quick test_account_model;
+          test_case "lists and settings" `Quick test_account_lists_settings;
+        ] );
+      ("oauth", [ test_case "refresh token" `Quick test_oauth_refresh ]);
       ( "gallery",
         [
           test_case "mixed items and listing" `Quick test_gallery_items;

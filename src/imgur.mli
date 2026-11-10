@@ -343,3 +343,133 @@ module Gallery : sig
     ?sort:sort -> ?window:window -> ?page:int -> string -> tag_page Request.t
   (** A tag and its gallery items, defaulting to viral/week, page 0. *)
 end
+
+(** Comment threads and authenticated comment management. *)
+module Comment : sig
+  type t = {
+    id : int;
+    image_id : string;
+    comment : string;
+    author : string;
+    author_id : int;
+    on_album : bool;
+    album_cover : string option;
+    ups : int;
+    downs : int;
+    points : float;
+    datetime : int;
+    parent_id : int;
+    deleted : bool;
+    vote : string option;
+    children : t list;
+  }
+
+  val t_of_yojson : Yojson.Safe.t -> t
+  val yojson_of_t : t -> Yojson.Safe.t
+  val get : int -> t Request.t
+
+  val replies : int -> t Request.t
+  (** Returns the parent comment with replies in [children]. *)
+
+  val create : ?parent_id:int -> image_id:string -> string -> int Request.t
+  (** Create a comment or reply and return its ID. Requires OAuth. *)
+
+  val delete : int -> unit Request.t
+
+  type vote = [ `Up | `Down | `Veto ]
+
+  val vote : int -> vote -> unit Request.t
+  (** Delete and vote require OAuth. [Veto] removes the current vote. *)
+end
+
+(** Account reads. Use ["me"] for the authenticated account. *)
+module Account : sig
+  type pro_expiration =
+    | Timestamp of int
+    | Flag of bool
+        (** The API returns either an expiration timestamp or a boolean. *)
+
+  val pro_expiration_of_yojson : Yojson.Safe.t -> pro_expiration
+  val yojson_of_pro_expiration : pro_expiration -> Yojson.Safe.t
+
+  type t = {
+    id : int;
+    url : string;
+    bio : string option;
+    avatar : string option;
+    avatar_name : string option;
+    cover : string option;
+    cover_name : string option;
+    reputation : float;
+    reputation_name : string option;
+    created : int;
+    pro_expiration : pro_expiration option;
+  }
+  (** Reputation accepts integer or floating-point JSON values. *)
+
+  val t_of_yojson : Yojson.Safe.t -> t
+  val yojson_of_t : t -> Yojson.Safe.t
+
+  type blocked_user = { blocked_id : int; blocked_url : string }
+
+  val blocked_user_of_yojson : Yojson.Safe.t -> blocked_user
+  val yojson_of_blocked_user : blocked_user -> Yojson.Safe.t
+
+  type settings = {
+    account_url : string;
+    email : string option;
+    album_privacy : string option;
+    public_images : bool option;
+    show_mature : bool option;
+    first_party : bool option;
+    pro_expiration : pro_expiration option;
+    active_emails : string list;
+    messaging_enabled : bool option;
+    blocked_users : blocked_user list;
+    accepted_gallery_terms : bool option;
+    show_viral : bool option;
+  }
+
+  val settings_of_yojson : Yojson.Safe.t -> settings
+  val yojson_of_settings : settings -> Yojson.Safe.t
+  val get : string -> t Request.t
+  val images : ?page:int -> string -> Image.t list Request.t
+
+  val albums : ?page:int -> string -> Album.t list Request.t
+  (** Image and album lists require OAuth for the account being read. *)
+
+  type sort = [ `Oldest | `Newest ]
+
+  val favorites :
+    ?page:int -> ?sort:sort -> string -> Gallery.item list Request.t
+  (** Defaults to page 0, newest first. *)
+
+  val settings : unit -> settings Request.t
+  (** Settings for the authenticated account; requires OAuth. *)
+end
+
+(** OAuth 2 token refresh. Tokens are returned, never persisted automatically.
+*)
+module OAuth : sig
+  type token = {
+    access_token : string;
+    expires_in : int;
+    token_type : string;
+    refresh_token : string;
+    account_username : string option;
+    account_id : int option;
+  }
+
+  val token_of_yojson : Yojson.Safe.t -> token
+  val yojson_of_token : token -> Yojson.Safe.t
+
+  val refresh :
+    client_id:string ->
+    client_secret:string ->
+    refresh_token:string ->
+    unit ->
+    token Request.t
+  (** Posts a form to [/oauth2/token], outside the v3 API root. The connection's
+      Authorization header is not sent. Use the returned access token with
+      [Connection.make] and OAuth authentication. *)
+end
