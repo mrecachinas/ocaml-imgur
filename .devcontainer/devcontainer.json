@@ -1,0 +1,14 @@
+{
+  "name": "ocaml-imgur",
+  "image": "ocaml/opam:debian-12-ocaml-5.4",
+  "remoteUser": "opam",
+  "containerEnv": {
+    "OPAMSWITCH": "default"
+  },
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": ["ocamllabs.ocaml-platform"]
+    }
+  }
+}
