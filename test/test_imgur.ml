@@ -345,10 +345,107 @@ let test_favorite () =
   check_meth "POST" req;
   check_uri (api ^ "image/abc123/favorite") req
 
+(* Album *)
+
+let album_json =
+  Printf.sprintf
+    {|{"id":"album1","title":"Cats","description":null,"datetime":1503860087,
+       "cover":"lwyNSJO","account_url":null,"account_id":null,
+       "views":10,"link":"https://imgur.com/a/album1","images_count":1,
+       "images":[%s],"extra":"ignored"}|}
+    image_json
+
+let check_form expected (req : Http.request) =
+  Alcotest.(check (option string))
+    "form content type" (Some "application/x-www-form-urlencoded")
+    (header "Content-Type" req);
+  Alcotest.(check (list (pair string (list string))))
+    "form"
+    (List.map (fun (k, v) -> (k, [ v ])) expected)
+    (Uri.query_of_encoded req.body)
+
+let test_album_reads () =
+  let r = Album.get "album1" in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "album/album1") (to_http r);
+  let album = get_ok (parse ~body:(envelope album_json) r) in
+  Alcotest.(check string) "id" "album1" album.id;
+  Alcotest.(check (option string)) "null owner" None album.account_url;
+  Alcotest.(check int) "images count" 1 album.images_count;
+  Alcotest.(check string) "nested image" "lwyNSJO" (List.hd album.images).id;
+  let r = Album.images "album1" in
+  check_uri (api ^ "album/album1/images") (to_http r);
+  Alcotest.(check int)
+    "images" 1
+    (List.length (get_ok (parse ~body:(envelope ("[" ^ image_json ^ "]")) r)));
+  check_json_error "malformed album"
+    (parse ~body:(envelope "{}") (Album.get "x"))
+
+let test_album_writes () =
+  let r =
+    Album.create ~ids:[ "a"; "b" ] ~title:"cats & dogs" ~description:""
+      ~privacy:"hidden" ~layout:"grid" ~cover:"a" ()
+  in
+  check_meth "POST" (to_http r);
+  check_uri (api ^ "album") (to_http r);
+  check_form
+    [
+      ("ids", "a,b");
+      ("title", "cats & dogs");
+      ("description", "");
+      ("privacy", "hidden");
+      ("layout", "grid");
+      ("cover", "a");
+    ]
+    (to_http r);
+  let created =
+    get_ok (parse ~body:(envelope {|{"id":"new","deletehash":"hash"}|}) r)
+  in
+  Alcotest.(check string) "created" "new" created.id;
+  Alcotest.(check (option string))
+    "delete hash" (Some "hash") created.deletehash;
+  let writes =
+    [
+      (Album.update ~title:"updated" "hash", "", [ ("title", "updated") ]);
+      ( Album.add_images ~deletehashes:[ "h1"; "h2" ] "hash",
+        "/add",
+        [ ("deletehashes", "h1,h2") ] );
+      (Album.set_images ~ids:[] "hash", "", [ ("ids", "") ]);
+      ( Album.remove_images "hash" [ "a"; "b" ],
+        "/remove_images",
+        [ ("ids", "a,b") ] );
+    ]
+  in
+  List.iter
+    (fun (r, suffix, fields) ->
+      check_meth "POST" (to_http r);
+      check_uri (api ^ "album/hash" ^ suffix) (to_http r);
+      check_form fields (to_http r);
+      Alcotest.check unit_result "acknowledged" (Ok ())
+        (parse ~body:(envelope "true") r);
+      check_json_error "false acknowledgement"
+        (parse ~body:(envelope "false") r))
+    writes;
+  let r = Album.delete "hash" in
+  check_meth "DELETE" (to_http r);
+  check_uri (api ^ "album/hash") (to_http r);
+  Alcotest.check unit_result "deleted" (Ok ()) (parse ~body:(envelope "true") r);
+  let r = Album.favorite "album1" in
+  check_meth "POST" (to_http r);
+  check_uri (api ^ "album/album1/favorite") (to_http r);
+  Alcotest.(check bool)
+    "unfavorited" true
+    (get_ok (parse ~body:(envelope {|"unfavorited"|}) r) = `Unfavorited)
+
 let () =
   let open Alcotest in
   run "imgur"
     [
+      ( "album",
+        [
+          test_case "reads and nested images" `Quick test_album_reads;
+          test_case "create and management" `Quick test_album_writes;
+        ] );
       ( "connection",
         [
           test_case "client ID headers" `Quick test_client_id_headers;

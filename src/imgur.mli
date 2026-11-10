@@ -84,6 +84,9 @@ module Request : sig
   val json_body : Yojson.Safe.t -> body
   (** A JSON request body. *)
 
+  val form_body : (string * string) list -> body
+  (** A URL-encoded form body. *)
+
   val make :
     ?meth:Http.meth -> ?body:body -> ?expect:int -> string -> Yojson.Safe.t t
   (** [make endpoint] calls [endpoint] (relative to the API root, for example
@@ -182,4 +185,82 @@ module Image : sig
   val favorite : string -> [ `Favorited | `Unfavorited ] Request.t
   (** [favorite id] toggles the favorite flag on an image and returns the new
       state. Requires [`Bearer] auth. *)
+end
+
+(** Albums and their images. IDs may be anonymous delete hashes for writes. *)
+module Album : sig
+  type t = {
+    id : string;
+    title : string option;
+    description : string option;
+    datetime : int;
+    cover : string option;
+    cover_width : int option;
+    cover_height : int option;
+    account_url : string option;
+    account_id : int option;
+    privacy : string option;
+    layout : string option;
+    views : int;
+    link : string;
+    favorite : bool;
+    nsfw : bool option;
+    section : string option;
+    order : int option;
+    deletehash : string option;
+    images_count : int;
+    images : Image.t list;
+    in_gallery : bool option;
+  }
+
+  val t_of_yojson : Yojson.Safe.t -> t
+  val yojson_of_t : t -> Yojson.Safe.t
+
+  type created = { id : string; deletehash : string option }
+
+  val created_of_yojson : Yojson.Safe.t -> created
+  val yojson_of_created : created -> Yojson.Safe.t
+  val get : string -> t Request.t
+  val images : string -> Image.t list Request.t
+
+  val create :
+    ?ids:string list ->
+    ?deletehashes:string list ->
+    ?title:string ->
+    ?description:string ->
+    ?privacy:string ->
+    ?layout:string ->
+    ?cover:string ->
+    unit ->
+    created Request.t
+  (** Use [ids] for owned images, or [deletehashes] for anonymous images.
+      [privacy] is ["public"], ["hidden"] or ["secret"]; [layout] is ["blog"],
+      ["grid"], ["horizontal"] or ["vertical"]. *)
+
+  val update :
+    ?ids:string list ->
+    ?deletehashes:string list ->
+    ?title:string ->
+    ?description:string ->
+    ?privacy:string ->
+    ?layout:string ->
+    ?cover:string ->
+    string ->
+    unit Request.t
+  (** Omitted fields are left unchanged. *)
+
+  val delete : string -> unit Request.t
+
+  val favorite : string -> [ `Favorited | `Unfavorited ] Request.t
+  (** Toggling favorites requires OAuth. *)
+
+  val add_images :
+    ?ids:string list -> ?deletehashes:string list -> string -> unit Request.t
+
+  val set_images :
+    ?ids:string list -> ?deletehashes:string list -> string -> unit Request.t
+  (** Replaces the album's images. Pass an empty list to clear it. *)
+
+  val remove_images : string -> string list -> unit Request.t
+  (** [remove_images album ids] accepts image IDs or anonymous delete hashes. *)
 end

@@ -70,6 +70,13 @@ module Request = struct
   let json_body json =
     { content_type = "application/json"; contents = Yojson.Safe.to_string json }
 
+  let form_body fields =
+    {
+      content_type = "application/x-www-form-urlencoded";
+      contents =
+        Uri.encoded_of_query (List.map (fun (k, v) -> (k, [ v ])) fields);
+    }
+
   let auth_header = function
     | `Client_id id -> "Client-ID " ^ id
     | `Bearer token -> "Bearer " ^ token
@@ -305,4 +312,93 @@ module Image = struct
   let favorite id =
     Request.make ~meth:`POST ("image/" ^ path_segment id ^ "/favorite")
     |> Request.data favorite_result
+end
+
+module Album = struct
+  open Ppx_yojson_conv_lib.Yojson_conv.Primitives
+
+  type t = {
+    id : string;
+    title : string option; [@default None]
+    description : string option; [@default None]
+    datetime : int;
+    cover : string option; [@default None]
+    cover_width : int option; [@default None]
+    cover_height : int option; [@default None]
+    account_url : string option; [@default None]
+    account_id : int option; [@default None]
+    privacy : string option; [@default None]
+    layout : string option; [@default None]
+    views : int; [@default 0]
+    link : string;
+    favorite : bool; [@default false]
+    nsfw : bool option; [@default None]
+    section : string option; [@default None]
+    order : int option; [@default None]
+    deletehash : string option; [@default None]
+    images_count : int; [@default 0]
+    images : Image.t list; [@default []]
+    in_gallery : bool option; [@default None]
+  }
+  [@@deriving yojson] [@@yojson.allow_extra_fields]
+
+  type created = { id : string; deletehash : string option [@default None] }
+  [@@deriving yojson] [@@yojson.allow_extra_fields]
+
+  let endpoint id = "album/" ^ path_segment id
+  let get id = Request.make (endpoint id) |> Request.data t_of_yojson
+
+  let images id =
+    Request.make (endpoint id ^ "/images")
+    |> Request.data (list_of_yojson Image.t_of_yojson)
+
+  let fields ?ids ?deletehashes ?title ?description ?privacy ?layout ?cover () =
+    List.filter_map
+      (fun (name, value) -> Option.map (fun v -> (name, v)) value)
+      [
+        ("ids", Option.map (String.concat ",") ids);
+        ("deletehashes", Option.map (String.concat ",") deletehashes);
+        ("title", title);
+        ("description", description);
+        ("privacy", privacy);
+        ("layout", layout);
+        ("cover", cover);
+      ]
+
+  let create ?ids ?deletehashes ?title ?description ?privacy ?layout ?cover () =
+    Request.make ~meth:`POST
+      ~body:
+        (Request.form_body
+           (fields ?ids ?deletehashes ?title ?description ?privacy ?layout
+              ?cover ()))
+      "album"
+    |> Request.data created_of_yojson
+
+  let update ?ids ?deletehashes ?title ?description ?privacy ?layout ?cover id =
+    Request.make ~meth:`POST
+      ~body:
+        (Request.form_body
+           (fields ?ids ?deletehashes ?title ?description ?privacy ?layout
+              ?cover ()))
+      (endpoint id)
+    |> Request.data confirmed
+
+  let delete id =
+    Request.make ~meth:`DELETE (endpoint id) |> Request.data confirmed
+
+  let favorite id =
+    Request.make ~meth:`POST (endpoint id ^ "/favorite")
+    |> Request.data favorite_result
+
+  let change_images suffix ?ids ?deletehashes id =
+    Request.make ~meth:`POST
+      ~body:(Request.form_body (fields ?ids ?deletehashes ()))
+      (endpoint id ^ suffix)
+    |> Request.data confirmed
+
+  let add_images ?ids ?deletehashes id =
+    change_images "/add" ?ids ?deletehashes id
+
+  let set_images ?ids ?deletehashes id = change_images "" ?ids ?deletehashes id
+  let remove_images id ids = change_images "/remove_images" ~ids id
 end
