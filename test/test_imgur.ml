@@ -437,10 +437,124 @@ let test_album_writes () =
     "unfavorited" true
     (get_ok (parse ~body:(envelope {|"unfavorited"|}) r) = `Unfavorited)
 
+(* Gallery *)
+
+let gallery_image_json =
+  let fields =
+    Yojson.Safe.Util.to_assoc (Yojson.Safe.from_string image_json)
+    |> List.remove_assoc "tags"
+  in
+  Yojson.Safe.to_string
+    (`Assoc
+       (("is_album", `Bool false)
+       :: ("points", `Float 12.5)
+       :: ("score", `Int 10)
+       :: ("tags", `List [ `Assoc [ ("name", `String "cats") ] ])
+       :: fields))
+
+let gallery_album_json =
+  let fields = Yojson.Safe.Util.to_assoc (Yojson.Safe.from_string album_json) in
+  Yojson.Safe.to_string
+    (`Assoc (("is_album", `Bool true) :: ("points", `Int 20) :: fields))
+
+let gallery_list_json =
+  "[" ^ gallery_image_json ^ "," ^ gallery_album_json ^ "]"
+
+let test_gallery_items () =
+  let r = Gallery.list () in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "gallery/hot/viral/day/0") (to_http r);
+  let items = get_ok (parse ~body:(envelope gallery_list_json) r) in
+  (match items with
+  | [ Gallery.Image (image, metadata); Gallery.Album (album, album_metadata) ]
+    ->
+      Alcotest.(check string) "image" "lwyNSJO" image.id;
+      Alcotest.(check string) "album" "album1" album.id;
+      Alcotest.(check (option (float 0.001)))
+        "float points" (Some 12.5) metadata.points;
+      Alcotest.(check (option (float 0.001)))
+        "integer points" (Some 20.) album_metadata.points;
+      Alcotest.(check string) "tag" "cats" (List.hd metadata.tags).name
+  | _ -> Alcotest.fail "expected mixed gallery items");
+  List.iter
+    (fun item ->
+      Alcotest.(check bool)
+        "wire round trip" true
+        (Gallery.item_of_yojson (Gallery.yojson_of_item item) = item))
+    items;
+  List.iter
+    (fun data ->
+      check_json_error "bad gallery item" (parse ~body:(envelope data) r))
+    [
+      "[" ^ image_json ^ "]";
+      {|[{"is_album":"true"}]|};
+      {|[{"is_album":true}]|};
+      "{}";
+    ];
+  let r =
+    Gallery.list ~section:`User ~sort:`Rising ~window:`Month ~page:2
+      ~show_viral:false ~mature:true ~album_previews:false ()
+  in
+  let req = to_http r in
+  Alcotest.(check string)
+    "listing path" "/3/gallery/user/rising/month/2" (Uri.path req.uri);
+  Alcotest.(check (list (pair string (list string))))
+    "filters"
+    [
+      ("showViral", [ "false" ]);
+      ("mature", [ "true" ]);
+      ("album_previews", [ "false" ]);
+    ]
+    (Uri.query req.uri)
+
+let test_gallery_search_details () =
+  let req =
+    to_http (Gallery.search ~sort:`Top ~window:`Year ~page:3 "cats & dogs/#?")
+  in
+  Alcotest.(check string)
+    "search path" "/3/gallery/search/top/year/3" (Uri.path req.uri);
+  Alcotest.(check (option string))
+    "encoded query" (Some "cats & dogs/#?")
+    (Uri.get_query_param req.uri "q");
+  List.iter
+    (fun (r, path, data) ->
+      check_meth "GET" (to_http r);
+      check_uri (api ^ path) (to_http r);
+      ignore (get_ok (parse ~body:(envelope data) r)))
+    [
+      (Gallery.image "img", "gallery/image/img", gallery_image_json);
+      (Gallery.album "alb", "gallery/album/alb", gallery_album_json);
+    ]
+
+let test_gallery_tags () =
+  let r = Gallery.tags () in
+  check_uri (api ^ "tags") (to_http r);
+  let tags =
+    get_ok
+      (parse
+         ~body:
+           (envelope
+              {|{"tags":[{"name":"cats","followers":42,"extra":true}],"featured":"cats"}|})
+         r)
+  in
+  Alcotest.(check string) "tag" "cats" (List.hd tags).name;
+  check_json_error "missing tags" (parse ~body:(envelope "{}") r);
+  let r = Gallery.tag ~sort:`Time ~window:`All ~page:1 "cats & dogs" in
+  check_uri (api ^ "gallery/t/cats%20&%20dogs/time/all/1") (to_http r);
+  let data = {|{"name":"cats & dogs","items":|} ^ gallery_list_json ^ "}" in
+  let page = get_ok (parse ~body:(envelope data) r) in
+  Alcotest.(check int) "tag items" 2 (List.length page.items)
+
 let () =
   let open Alcotest in
   run "imgur"
     [
+      ( "gallery",
+        [
+          test_case "mixed items and listing" `Quick test_gallery_items;
+          test_case "search and details" `Quick test_gallery_search_details;
+          test_case "tags" `Quick test_gallery_tags;
+        ] );
       ( "album",
         [
           test_case "reads and nested images" `Quick test_album_reads;

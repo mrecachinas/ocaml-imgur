@@ -402,3 +402,141 @@ module Album = struct
   let set_images ?ids ?deletehashes id = change_images "" ?ids ?deletehashes id
   let remove_images id ids = change_images "/remove_images" ~ids id
 end
+
+module Gallery = struct
+  open Ppx_yojson_conv_lib.Yojson_conv.Primitives
+
+  type tag = {
+    name : string;
+    display_name : string option; [@default None]
+    followers : int option; [@default None]
+    total_items : int option; [@default None]
+    following : bool option; [@default None]
+    is_whitelisted : bool option; [@default None]
+    background_hash : string option; [@default None]
+    thumbnail_hash : string option; [@default None]
+    accent : string option; [@default None]
+    is_promoted : bool option; [@default None]
+    description : string option; [@default None]
+    logo_hash : string option; [@default None]
+    logo_destination_url : string option; [@default None]
+  }
+  [@@deriving yojson] [@@yojson.allow_extra_fields]
+
+  type metadata = {
+    account_url : string option; [@default None]
+    account_id : int option; [@default None]
+    ups : int option; [@default None]
+    downs : int option; [@default None]
+    points : float option; [@default None]
+    score : float option; [@default None]
+    comment_count : int option; [@default None]
+    topic : string option; [@default None]
+    topic_id : int option; [@default None]
+    tags : tag list; [@default []]
+  }
+  [@@deriving yojson] [@@yojson.allow_extra_fields]
+
+  type item = Image of Image.t * metadata | Album of Album.t * metadata
+
+  let item_of_yojson json =
+    let metadata = metadata_of_yojson json in
+    match field "is_album" json with
+    | Some (`Bool true) -> Album (Album.t_of_yojson json, metadata)
+    | Some (`Bool false) -> Image (Image.t_of_yojson json, metadata)
+    | _ -> failwith "gallery item must have a boolean is_album field"
+
+  let yojson_of_item item =
+    let is_album, data, metadata =
+      match item with
+      | Image (image, metadata) -> (false, Image.yojson_of_t image, metadata)
+      | Album (album, metadata) -> (true, Album.yojson_of_t album, metadata)
+    in
+    match (data, yojson_of_metadata metadata) with
+    | `Assoc data, `Assoc metadata ->
+        `Assoc
+          ((("is_album", `Bool is_album) :: metadata)
+          @ List.filter (fun (k, _) -> not (List.mem_assoc k metadata)) data)
+    | _ -> assert false
+
+  type section = [ `Hot | `Top | `User ]
+  type sort = [ `Viral | `Top | `Time | `Rising ]
+  type window = [ `Day | `Week | `Month | `Year | `All ]
+
+  let section_path = function `Hot -> "hot" | `Top -> "top" | `User -> "user"
+
+  let sort_path = function
+    | `Viral -> "viral"
+    | `Top -> "top"
+    | `Time -> "time"
+    | `Rising -> "rising"
+
+  let window_path = function
+    | `Day -> "day"
+    | `Week -> "week"
+    | `Month -> "month"
+    | `Year -> "year"
+    | `All -> "all"
+
+  let query endpoint fields =
+    Uri.with_query (Uri.of_string endpoint) fields |> Uri.to_string
+
+  let list ?(section = `Hot) ?(sort = `Viral) ?(window = `Day) ?(page = 0)
+      ?show_viral ?mature ?album_previews () =
+    let endpoint =
+      Printf.sprintf "gallery/%s/%s/%s/%d" (section_path section)
+        (sort_path sort) (window_path window) page
+    in
+    let fields =
+      List.filter_map
+        (fun (name, value) ->
+          Option.map (fun v -> (name, [ string_of_bool v ])) value)
+        [
+          ("showViral", show_viral);
+          ("mature", mature);
+          ("album_previews", album_previews);
+        ]
+    in
+    Request.make (query endpoint fields)
+    |> Request.data (list_of_yojson item_of_yojson)
+
+  let search ?(sort = `Time) ?(window = `All) ?(page = 0) q =
+    let endpoint =
+      Printf.sprintf "gallery/search/%s/%s/%d" (sort_path sort)
+        (window_path window) page
+    in
+    Request.make (query endpoint [ ("q", [ q ]) ])
+    |> Request.data (list_of_yojson item_of_yojson)
+
+  let image id =
+    Request.make ("gallery/image/" ^ path_segment id)
+    |> Request.data item_of_yojson
+
+  let album id =
+    Request.make ("gallery/album/" ^ path_segment id)
+    |> Request.data item_of_yojson
+
+  let tags () =
+    Request.make "tags"
+    |> Request.data (fun json ->
+        match field "tags" json with
+        | Some tags -> list_of_yojson tag_of_yojson tags
+        | None -> failwith "tags response has no tags field")
+
+  type tag_page = { tag : tag; items : item list }
+
+  let tag ?(sort = `Viral) ?(window = `Week) ?(page = 0) name =
+    let endpoint =
+      Printf.sprintf "gallery/t/%s/%s/%s/%d" (path_segment name)
+        (sort_path sort) (window_path window) page
+    in
+    Request.make endpoint
+    |> Request.data (fun json ->
+        let tag = tag_of_yojson json in
+        let items =
+          match field "items" json with
+          | Some items -> list_of_yojson item_of_yojson items
+          | None -> failwith "tag response has no items field"
+        in
+        { tag; items })
+end

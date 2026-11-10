@@ -264,3 +264,82 @@ module Album : sig
   val remove_images : string -> string list -> unit Request.t
   (** [remove_images album ids] accepts image IDs or anonymous delete hashes. *)
 end
+
+(** Public gallery reads, including search. *)
+module Gallery : sig
+  type tag = {
+    name : string;
+    display_name : string option;
+    followers : int option;
+    total_items : int option;
+    following : bool option;
+    is_whitelisted : bool option;
+    background_hash : string option;
+    thumbnail_hash : string option;
+    accent : string option;
+    is_promoted : bool option;
+    description : string option;
+    logo_hash : string option;
+    logo_destination_url : string option;
+  }
+
+  val tag_of_yojson : Yojson.Safe.t -> tag
+  val yojson_of_tag : tag -> Yojson.Safe.t
+
+  type metadata = {
+    account_url : string option;
+    account_id : int option;
+    ups : int option;
+    downs : int option;
+    points : float option;
+    score : float option;
+    comment_count : int option;
+    topic : string option;
+    topic_id : int option;
+    tags : tag list;
+  }
+  (** Fields shared by gallery images and albums. Numeric scores accept both
+      integer and floating-point JSON values. *)
+
+  val metadata_of_yojson : Yojson.Safe.t -> metadata
+  val yojson_of_metadata : metadata -> Yojson.Safe.t
+
+  type item =
+    | Image of Image.t * metadata
+    | Album of Album.t * metadata
+        (** Decoded using the response's [is_album] discriminator. *)
+
+  val item_of_yojson : Yojson.Safe.t -> item
+  val yojson_of_item : item -> Yojson.Safe.t
+
+  type section = [ `Hot | `Top | `User ]
+  type sort = [ `Viral | `Top | `Time | `Rising ]
+  type window = [ `Day | `Week | `Month | `Year | `All ]
+
+  val list :
+    ?section:section ->
+    ?sort:sort ->
+    ?window:window ->
+    ?page:int ->
+    ?show_viral:bool ->
+    ?mature:bool ->
+    ?album_previews:bool ->
+    unit ->
+    item list Request.t
+  (** Defaults to hot/viral/day, page 0. [Rising] is for the user section.
+      Boolean filters are omitted unless explicitly supplied. *)
+
+  val search :
+    ?sort:sort -> ?window:window -> ?page:int -> string -> item list Request.t
+  (** Search by query, defaulting to time/all, page 0. *)
+
+  val image : string -> item Request.t
+  val album : string -> item Request.t
+  val tags : unit -> tag list Request.t
+
+  type tag_page = { tag : tag; items : item list }
+
+  val tag :
+    ?sort:sort -> ?window:window -> ?page:int -> string -> tag_page Request.t
+  (** A tag and its gallery items, defaulting to viral/week, page 0. *)
+end
