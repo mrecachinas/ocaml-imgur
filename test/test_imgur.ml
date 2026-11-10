@@ -331,6 +331,43 @@ let test_upload_metadata () =
   Alcotest.check json_t "URL metadata" (`String "url title")
     Yojson.Safe.Util.(member "title" (Yojson.Safe.from_string req.body))
 
+let test_image_optional_fields () =
+  let fields = Yojson.Safe.Util.to_assoc (Yojson.Safe.from_string image_json) in
+  let names =
+    [ "bandwidth"; "section"; "mp4_size"; "looping"; "vote"; "in_gallery" ]
+  in
+  let fields = List.filter (fun (k, _) -> not (List.mem k names)) fields in
+  let decode extras =
+    get_ok
+      (parse
+         ~body:(envelope (Yojson.Safe.to_string (`Assoc (extras @ fields))))
+         (Image.get "image1"))
+  in
+  let image = decode [] in
+  Alcotest.(check (option int)) "missing bandwidth" None image.bandwidth;
+  Alcotest.(check (option bool)) "missing looping" None image.looping;
+  let image = decode (List.map (fun k -> (k, `Null)) names) in
+  Alcotest.(check (option bool)) "null in gallery" None image.in_gallery;
+  Alcotest.(check (option string)) "null vote" None image.vote;
+  let image =
+    decode
+      [
+        ("bandwidth", `Int 5000000000);
+        ("section", `String "cats");
+        ("mp4_size", `Int 1234);
+        ("looping", `Bool false);
+        ("vote", `String "up");
+        ("in_gallery", `Bool true);
+      ]
+  in
+  Alcotest.(check (option int))
+    "large bandwidth" (Some 5000000000) image.bandwidth;
+  Alcotest.(check (option string)) "section" (Some "cats") image.section;
+  Alcotest.(check (option int)) "mp4 size" (Some 1234) image.mp4_size;
+  Alcotest.(check (option bool)) "looping false" (Some false) image.looping;
+  Alcotest.(check (option string)) "vote up" (Some "up") image.vote;
+  Alcotest.(check (option bool)) "in gallery" (Some true) image.in_gallery
+
 let test_delete_unconfirmed () =
   let r = Image.delete "abc123" in
   check_json_error "no data" (parse ~body:"{}" r);
@@ -373,6 +410,11 @@ let test_album_reads () =
   Alcotest.(check (option string)) "null owner" None album.account_url;
   Alcotest.(check int) "images count" 1 album.images_count;
   Alcotest.(check string) "nested image" "lwyNSJO" (List.hd album.images).id;
+  let minimal =
+    {|{"id":"empty","datetime":1503860087,"link":"https://imgur.com/a/empty"}|}
+  in
+  let empty = get_ok (parse ~body:(envelope minimal) (Album.get "empty")) in
+  Alcotest.(check int) "omitted images" 0 (List.length empty.images);
   let r = Album.images "album1" in
   check_uri (api ^ "album/album1/images") (to_http r);
   Alcotest.(check int)
@@ -406,19 +448,21 @@ let test_album_writes () =
     "delete hash" (Some "hash") created.deletehash;
   let writes =
     [
-      (Album.update ~title:"updated" "hash", "", [ ("title", "updated") ]);
+      (Album.update ~title:"updated" "hash", "PUT", "", [ ("title", "updated") ]);
       ( Album.add_images ~deletehashes:[ "h1"; "h2" ] "hash",
+        "POST",
         "/add",
         [ ("deletehashes", "h1,h2") ] );
-      (Album.set_images ~ids:[] "hash", "", [ ("ids", "") ]);
+      (Album.set_images ~ids:[] "hash", "POST", "", [ ("ids", "") ]);
       ( Album.remove_images "hash" [ "a"; "b" ],
+        "POST",
         "/remove_images",
         [ ("ids", "a,b") ] );
     ]
   in
   List.iter
-    (fun (r, suffix, fields) ->
-      check_meth "POST" (to_http r);
+    (fun (r, meth, suffix, fields) ->
+      check_meth meth (to_http r);
       check_uri (api ^ "album/hash" ^ suffix) (to_http r);
       check_form fields (to_http r);
       Alcotest.check unit_result "acknowledged" (Ok ())
@@ -631,7 +675,10 @@ let test_account_model () =
     "timestamp expiration" true
     (account.pro_expiration = Some (Account.Timestamp 1800000000));
   Alcotest.(check (float 0.001)) "float reputation" 12.5 account.reputation;
-  let bad = `Assoc (("pro_expiration", `String "bad") :: fields) in
+  let bad =
+    `Assoc
+      (("pro_expiration", `String "bad") :: ("reputation", `Int 12) :: fields)
+  in
   check_json_error "invalid expiration"
     (parse ~body:(envelope (Yojson.Safe.to_string bad)) r);
   List.iter
@@ -671,6 +718,11 @@ let test_account_lists_settings () =
     "blocked_users":[{"blocked_id":8,"blocked_url":"other"}],"extra":true}|}
   in
   let settings = get_ok (parse ~body:(envelope data) r) in
+  let minimal =
+    get_ok (parse ~body:(envelope {|{"email":null,"high_quality":true}|}) r)
+  in
+  Alcotest.(check (option string)) "absent account URL" None minimal.account_url;
+  Alcotest.(check (option bool)) "high quality" (Some true) minimal.high_quality;
   Alcotest.(check (option bool)) "show mature" (Some false) settings.show_mature;
   Alcotest.(check int) "blocked users" 1 (List.length settings.blocked_users);
   Alcotest.(check bool)
@@ -709,6 +761,32 @@ let test_oauth_refresh () =
   | Error (`Http (400, _)) -> ()
   | _ -> Alcotest.fail "expected OAuth HTTP error");
   check_json_error "wrapped token" (parse ~body:(envelope body) r)
+
+let test_endpoint_errors () =
+  let calls =
+    [
+      Request.map (fun _ -> ()) (Album.get "a");
+      Request.map (fun _ -> ()) (Gallery.list ());
+      Request.map (fun _ -> ()) (Comment.get 42);
+      Request.map (fun _ -> ()) (Account.get "me");
+      Request.map
+        (fun _ -> ())
+        (OAuth.refresh ~client_id:"test-client" ~client_secret:"test-secret"
+           ~refresh_token:"test-refresh" ());
+    ]
+  in
+  List.iter
+    (fun r ->
+      Alcotest.check unit_result "API error"
+        (Error (`Api (403, "Permission denied")))
+        (parse ~status:403
+           ~body:{|{"data":{"error":"Permission denied"},"success":false}|} r);
+      check_json_error "malformed success" (parse ~body:"not JSON" r))
+    calls;
+  check_uri (api ^ "album/a%2Fb%3F%23") (to_http (Album.delete "a/b?#"));
+  check_uri
+    (api ^ "account/a%2Fb%3F%23/images/0")
+    (to_http (Account.images "a/b?#"))
 
 let () =
   let open Alcotest in
@@ -755,6 +833,8 @@ let () =
           test_case "unexpected status" `Quick test_unexpected_status;
           test_case "invalid JSON" `Quick test_invalid_json;
           test_case "decode error" `Quick test_decode_error;
+          test_case "new endpoint errors and escaping" `Quick
+            test_endpoint_errors;
         ] );
       ( "request",
         [
@@ -768,6 +848,7 @@ let () =
           test_case "decode" `Quick test_decode_image;
           test_case "get and update" `Quick test_image_completion;
           test_case "upload metadata" `Quick test_upload_metadata;
+          test_case "optional fields" `Quick test_image_optional_fields;
           test_case "upload" `Quick test_upload;
           test_case "upload_path" `Quick test_upload_path;
           test_case "upload_url" `Quick test_upload_url;

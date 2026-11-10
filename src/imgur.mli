@@ -262,7 +262,8 @@ module Album : sig
   (** Replaces the album's images. Pass an empty list to clear it. *)
 
   val remove_images : string -> string list -> unit Request.t
-  (** [remove_images album ids] accepts image IDs or anonymous delete hashes. *)
+  (** [remove_images album ids] takes image IDs, including for anonymous albums.
+  *)
 end
 
 (** Public gallery reads, including search. *)
@@ -416,8 +417,9 @@ module Account : sig
   val yojson_of_blocked_user : blocked_user -> Yojson.Safe.t
 
   type settings = {
-    account_url : string;
+    account_url : string option;
     email : string option;
+    high_quality : bool option;
     album_privacy : string option;
     public_images : bool option;
     show_mature : bool option;

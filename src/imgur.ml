@@ -388,7 +388,7 @@ module Album = struct
     |> Request.data created_of_yojson
 
   let update ?ids ?deletehashes ?title ?description ?privacy ?layout ?cover id =
-    Request.make ~meth:`POST
+    Request.make ~meth:`PUT
       ~body:
         (Request.form_body
            (fields ?ids ?deletehashes ?title ?description ?privacy ?layout
@@ -641,8 +641,9 @@ module Account = struct
   [@@deriving yojson] [@@yojson.allow_extra_fields]
 
   type settings = {
-    account_url : string;
+    account_url : string option; [@default None]
     email : string option; [@default None]
+    high_quality : bool option; [@default None]
     album_privacy : string option; [@default None]
     public_images : bool option; [@default None]
     show_mature : bool option; [@default None]
