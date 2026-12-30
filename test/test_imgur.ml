@@ -247,7 +247,7 @@ let test_upload () =
     "link" "http://i.imgur.com/lwyNSJO.gif" (get_ok (parse r)).link;
   let req = to_http r in
   check_meth "POST" req;
-  check_uri (api ^ "upload") req;
+  check_uri (api ^ "image") req;
   check_upload_parts ~filename:"image" ~contents:data req
 
 let test_upload_path () =
@@ -263,7 +263,7 @@ let test_upload_path () =
 let test_upload_url () =
   let req = to_http (Image.upload_url "https://example.com/cat.gif") in
   check_meth "POST" req;
-  check_uri (api ^ "upload") req;
+  check_uri (api ^ "image") req;
   Alcotest.(check (option string))
     "content-type" (Some "application/json")
     (header "Content-Type" req);
@@ -295,6 +295,79 @@ let check_json_error name = function
   | Error (`Json _) -> ()
   | _ -> Alcotest.failf "%s: expected a `Json error" name
 
+let test_image_completion () =
+  let r = Image.get "abc/def?#" in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "image/abc%2Fdef%3F%23") (to_http r);
+  let image = get_ok (parse r) in
+  Alcotest.(check (option int)) "bandwidth" (Some 0) image.bandwidth;
+  Alcotest.(check (option bool)) "looping" (Some true) image.looping;
+  Alcotest.(check (option bool)) "in gallery" (Some false) image.in_gallery;
+  Alcotest.(check (option int)) "missing mp4 size" None image.mp4_size;
+  let r = Image.update ~title:"" ~description:"a & b" "abc" in
+  check_meth "POST" (to_http r);
+  check_uri (api ^ "image/abc") (to_http r);
+  Alcotest.check json_t "metadata"
+    (`Assoc [ ("title", `String ""); ("description", `String "a & b") ])
+    (Yojson.Safe.from_string (to_http r).body);
+  Alcotest.check unit_result "updated" (Ok ()) (parse ~body:(envelope "true") r);
+  check_json_error "update false" (parse ~body:(envelope "false") r)
+
+let test_upload_metadata () =
+  let req = to_http (Image.upload ~title:"title" ~description:"" "bytes") in
+  let parts = multipart_parts req in
+  Alcotest.(check int) "four parts" 4 (List.length parts);
+  Alcotest.(check (pair string string))
+    "title part"
+    ("Content-Disposition: form-data; name=\"title\"", "title")
+    (List.nth parts 2);
+  Alcotest.(check (pair string string))
+    "description part"
+    ("Content-Disposition: form-data; name=\"description\"", "")
+    (List.nth parts 3);
+  let req =
+    to_http (Image.upload_url ~title:"url title" "https://example.com/a")
+  in
+  Alcotest.check json_t "URL metadata" (`String "url title")
+    Yojson.Safe.Util.(member "title" (Yojson.Safe.from_string req.body))
+
+let test_image_optional_fields () =
+  let fields = Yojson.Safe.Util.to_assoc (Yojson.Safe.from_string image_json) in
+  let names =
+    [ "bandwidth"; "section"; "mp4_size"; "looping"; "vote"; "in_gallery" ]
+  in
+  let fields = List.filter (fun (k, _) -> not (List.mem k names)) fields in
+  let decode extras =
+    get_ok
+      (parse
+         ~body:(envelope (Yojson.Safe.to_string (`Assoc (extras @ fields))))
+         (Image.get "image1"))
+  in
+  let image = decode [] in
+  Alcotest.(check (option int)) "missing bandwidth" None image.bandwidth;
+  Alcotest.(check (option bool)) "missing looping" None image.looping;
+  let image = decode (List.map (fun k -> (k, `Null)) names) in
+  Alcotest.(check (option bool)) "null in gallery" None image.in_gallery;
+  Alcotest.(check (option string)) "null vote" None image.vote;
+  let image =
+    decode
+      [
+        ("bandwidth", `Int 5000000000);
+        ("section", `String "cats");
+        ("mp4_size", `Int 1234);
+        ("looping", `Bool false);
+        ("vote", `String "up");
+        ("in_gallery", `Bool true);
+      ]
+  in
+  Alcotest.(check (option int))
+    "large bandwidth" (Some 5000000000) image.bandwidth;
+  Alcotest.(check (option string)) "section" (Some "cats") image.section;
+  Alcotest.(check (option int)) "mp4 size" (Some 1234) image.mp4_size;
+  Alcotest.(check (option bool)) "looping false" (Some false) image.looping;
+  Alcotest.(check (option string)) "vote up" (Some "up") image.vote;
+  Alcotest.(check (option bool)) "in gallery" (Some true) image.in_gallery
+
 let test_delete_unconfirmed () =
   let r = Image.delete "abc123" in
   check_json_error "no data" (parse ~body:"{}" r);
@@ -309,10 +382,438 @@ let test_favorite () =
   check_meth "POST" req;
   check_uri (api ^ "image/abc123/favorite") req
 
+(* Album *)
+
+let album_json =
+  Printf.sprintf
+    {|{"id":"album1","title":"Cats","description":null,"datetime":1503860087,
+       "cover":"lwyNSJO","account_url":null,"account_id":null,
+       "views":10,"link":"https://imgur.com/a/album1","images_count":1,
+       "images":[%s],"extra":"ignored"}|}
+    image_json
+
+let check_form expected (req : Http.request) =
+  Alcotest.(check (option string))
+    "form content type" (Some "application/x-www-form-urlencoded")
+    (header "Content-Type" req);
+  Alcotest.(check (list (pair string (list string))))
+    "form"
+    (List.map (fun (k, v) -> (k, [ v ])) expected)
+    (Uri.query_of_encoded req.body)
+
+let test_album_reads () =
+  let r = Album.get "album1" in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "album/album1") (to_http r);
+  let album = get_ok (parse ~body:(envelope album_json) r) in
+  Alcotest.(check string) "id" "album1" album.id;
+  Alcotest.(check (option string)) "null owner" None album.account_url;
+  Alcotest.(check int) "images count" 1 album.images_count;
+  Alcotest.(check string) "nested image" "lwyNSJO" (List.hd album.images).id;
+  let minimal =
+    {|{"id":"empty","datetime":1503860087,"link":"https://imgur.com/a/empty"}|}
+  in
+  let empty = get_ok (parse ~body:(envelope minimal) (Album.get "empty")) in
+  Alcotest.(check int) "omitted images" 0 (List.length empty.images);
+  let r = Album.images "album1" in
+  check_uri (api ^ "album/album1/images") (to_http r);
+  Alcotest.(check int)
+    "images" 1
+    (List.length (get_ok (parse ~body:(envelope ("[" ^ image_json ^ "]")) r)));
+  check_json_error "malformed album"
+    (parse ~body:(envelope "{}") (Album.get "x"))
+
+let test_album_writes () =
+  let r =
+    Album.create ~ids:[ "a"; "b" ] ~title:"cats & dogs" ~description:""
+      ~privacy:"hidden" ~layout:"grid" ~cover:"a" ()
+  in
+  check_meth "POST" (to_http r);
+  check_uri (api ^ "album") (to_http r);
+  check_form
+    [
+      ("ids", "a,b");
+      ("title", "cats & dogs");
+      ("description", "");
+      ("privacy", "hidden");
+      ("layout", "grid");
+      ("cover", "a");
+    ]
+    (to_http r);
+  let created =
+    get_ok (parse ~body:(envelope {|{"id":"new","deletehash":"hash"}|}) r)
+  in
+  Alcotest.(check string) "created" "new" created.id;
+  Alcotest.(check (option string))
+    "delete hash" (Some "hash") created.deletehash;
+  let writes =
+    [
+      (Album.update ~title:"updated" "hash", "PUT", "", [ ("title", "updated") ]);
+      ( Album.add_images ~deletehashes:[ "h1"; "h2" ] "hash",
+        "POST",
+        "/add",
+        [ ("deletehashes", "h1,h2") ] );
+      (Album.set_images ~ids:[] "hash", "POST", "", [ ("ids", "") ]);
+      ( Album.remove_images "hash" [ "a"; "b" ],
+        "POST",
+        "/remove_images",
+        [ ("ids", "a,b") ] );
+    ]
+  in
+  List.iter
+    (fun (r, meth, suffix, fields) ->
+      check_meth meth (to_http r);
+      check_uri (api ^ "album/hash" ^ suffix) (to_http r);
+      check_form fields (to_http r);
+      Alcotest.check unit_result "acknowledged" (Ok ())
+        (parse ~body:(envelope "true") r);
+      check_json_error "false acknowledgement"
+        (parse ~body:(envelope "false") r))
+    writes;
+  let r = Album.delete "hash" in
+  check_meth "DELETE" (to_http r);
+  check_uri (api ^ "album/hash") (to_http r);
+  Alcotest.check unit_result "deleted" (Ok ()) (parse ~body:(envelope "true") r);
+  let r = Album.favorite "album1" in
+  check_meth "POST" (to_http r);
+  check_uri (api ^ "album/album1/favorite") (to_http r);
+  Alcotest.(check bool)
+    "unfavorited" true
+    (get_ok (parse ~body:(envelope {|"unfavorited"|}) r) = `Unfavorited)
+
+(* Gallery *)
+
+let gallery_image_json =
+  let fields =
+    Yojson.Safe.Util.to_assoc (Yojson.Safe.from_string image_json)
+    |> List.remove_assoc "tags"
+  in
+  Yojson.Safe.to_string
+    (`Assoc
+       (("is_album", `Bool false)
+       :: ("points", `Float 12.5)
+       :: ("score", `Int 10)
+       :: ("tags", `List [ `Assoc [ ("name", `String "cats") ] ])
+       :: fields))
+
+let gallery_album_json =
+  let fields = Yojson.Safe.Util.to_assoc (Yojson.Safe.from_string album_json) in
+  Yojson.Safe.to_string
+    (`Assoc (("is_album", `Bool true) :: ("points", `Int 20) :: fields))
+
+let gallery_list_json =
+  "[" ^ gallery_image_json ^ "," ^ gallery_album_json ^ "]"
+
+let test_gallery_items () =
+  let r = Gallery.list () in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "gallery/hot/viral/day/0") (to_http r);
+  let items = get_ok (parse ~body:(envelope gallery_list_json) r) in
+  (match items with
+  | [ Gallery.Image (image, metadata); Gallery.Album (album, album_metadata) ]
+    ->
+      Alcotest.(check string) "image" "lwyNSJO" image.id;
+      Alcotest.(check string) "album" "album1" album.id;
+      Alcotest.(check (option (float 0.001)))
+        "float points" (Some 12.5) metadata.points;
+      Alcotest.(check (option (float 0.001)))
+        "integer points" (Some 20.) album_metadata.points;
+      Alcotest.(check string) "tag" "cats" (List.hd metadata.tags).name
+  | _ -> Alcotest.fail "expected mixed gallery items");
+  List.iter
+    (fun item ->
+      Alcotest.(check bool)
+        "wire round trip" true
+        (Gallery.item_of_yojson (Gallery.yojson_of_item item) = item))
+    items;
+  List.iter
+    (fun data ->
+      check_json_error "bad gallery item" (parse ~body:(envelope data) r))
+    [
+      "[" ^ image_json ^ "]";
+      {|[{"is_album":"true"}]|};
+      {|[{"is_album":true}]|};
+      "{}";
+    ];
+  let r =
+    Gallery.list ~section:`User ~sort:`Rising ~window:`Month ~page:2
+      ~show_viral:false ~mature:true ~album_previews:false ()
+  in
+  let req = to_http r in
+  Alcotest.(check string)
+    "listing path" "/3/gallery/user/rising/month/2" (Uri.path req.uri);
+  Alcotest.(check (list (pair string (list string))))
+    "filters"
+    [
+      ("showViral", [ "false" ]);
+      ("mature", [ "true" ]);
+      ("album_previews", [ "false" ]);
+    ]
+    (Uri.query req.uri)
+
+let test_gallery_search_details () =
+  let req =
+    to_http (Gallery.search ~sort:`Top ~window:`Year ~page:3 "cats & dogs/#?")
+  in
+  Alcotest.(check string)
+    "search path" "/3/gallery/search/top/year/3" (Uri.path req.uri);
+  Alcotest.(check (option string))
+    "encoded query" (Some "cats & dogs/#?")
+    (Uri.get_query_param req.uri "q");
+  List.iter
+    (fun (r, path, data) ->
+      check_meth "GET" (to_http r);
+      check_uri (api ^ path) (to_http r);
+      ignore (get_ok (parse ~body:(envelope data) r)))
+    [
+      (Gallery.image "img", "gallery/image/img", gallery_image_json);
+      (Gallery.album "alb", "gallery/album/alb", gallery_album_json);
+    ]
+
+let test_gallery_tags () =
+  let r = Gallery.tags () in
+  check_uri (api ^ "tags") (to_http r);
+  let tags =
+    get_ok
+      (parse
+         ~body:
+           (envelope
+              {|{"tags":[{"name":"cats","followers":42,"extra":true}],"featured":"cats"}|})
+         r)
+  in
+  Alcotest.(check string) "tag" "cats" (List.hd tags).name;
+  check_json_error "missing tags" (parse ~body:(envelope "{}") r);
+  let r = Gallery.tag ~sort:`Time ~window:`All ~page:1 "cats & dogs" in
+  check_uri (api ^ "gallery/t/cats%20&%20dogs/time/all/1") (to_http r);
+  let data = {|{"name":"cats & dogs","items":|} ^ gallery_list_json ^ "}" in
+  let page = get_ok (parse ~body:(envelope data) r) in
+  Alcotest.(check int) "tag items" 2 (List.length page.items)
+
+(* Comment, Account and OAuth *)
+
+let comment_json =
+  {|{"id":42,"image_id":"lwyNSJO","comment":"a comment","author":"example",
+     "author_id":7,"datetime":1503860087,"points":2,"extra":true}|}
+
+let test_comment_reads () =
+  let r = Comment.get 42 in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "comment/42") (to_http r);
+  let comment = get_ok (parse ~body:(envelope comment_json) r) in
+  Alcotest.(check int) "id" 42 comment.id;
+  Alcotest.(check (float 0.001)) "integer points" 2. comment.points;
+  Alcotest.(check int) "default children" 0 (List.length comment.children);
+  let r = Comment.replies 42 in
+  check_uri (api ^ "comment/42/replies") (to_http r);
+  let fields =
+    Yojson.Safe.Util.to_assoc (Yojson.Safe.from_string comment_json)
+  in
+  let data =
+    Yojson.Safe.to_string
+      (`Assoc
+         (("children", `List [ Yojson.Safe.from_string comment_json ]) :: fields))
+  in
+  let thread = get_ok (parse ~body:(envelope data) r) in
+  Alcotest.(check int) "reply tree" 1 (List.length thread.children);
+  check_json_error "malformed comment" (parse ~body:(envelope "{}") r)
+
+let test_comment_writes () =
+  let r = Comment.create ~parent_id:42 ~image_id:"image1" "a & b\nreply" in
+  check_meth "POST" (to_http r);
+  check_uri (api ^ "comment") (to_http r);
+  check_form
+    [ ("image_id", "image1"); ("comment", "a & b\nreply"); ("parent_id", "42") ]
+    (to_http r);
+  Alcotest.(check (result_t int))
+    "created ID" (Ok 43)
+    (parse ~body:(envelope {|{"id":43}|}) r);
+  check_form
+    [ ("image_id", "image1"); ("comment", "root") ]
+    (to_http (Comment.create ~image_id:"image1" "root"));
+  let r = Comment.delete 42 in
+  check_meth "DELETE" (to_http r);
+  check_uri (api ^ "comment/42") (to_http r);
+  Alcotest.check unit_result "deleted" (Ok ()) (parse ~body:(envelope "true") r);
+  List.iter
+    (fun (vote, name) ->
+      let r = Comment.vote 42 vote in
+      check_meth "POST" (to_http r);
+      check_uri (api ^ "comment/42/vote/" ^ name) (to_http r);
+      Alcotest.check unit_result "voted" (Ok ())
+        (parse ~body:(envelope "true") r);
+      check_json_error "vote not confirmed" (parse ~body:(envelope "false") r))
+    [ (`Up, "up"); (`Down, "down"); (`Veto, "veto") ]
+
+let account_json =
+  {|{"id":7,"url":"example","bio":null,"reputation":12,"created":1503860087,
+     "pro_expiration":false,"unknown":true}|}
+
+let test_account_model () =
+  let r = Account.get "example" in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "account/example") (to_http r);
+  let account = get_ok (parse ~body:(envelope account_json) r) in
+  Alcotest.(check (float 0.001)) "integer reputation" 12. account.reputation;
+  Alcotest.(check bool)
+    "boolean expiration" true
+    (account.pro_expiration = Some (Account.Flag false));
+  let fields =
+    Yojson.Safe.Util.to_assoc (Yojson.Safe.from_string account_json)
+    |> List.remove_assoc "pro_expiration"
+    |> List.remove_assoc "reputation"
+  in
+  let data =
+    `Assoc
+      (("pro_expiration", `Int 1800000000)
+      :: ("reputation", `Float 12.5)
+      :: fields)
+  in
+  let account =
+    get_ok (parse ~body:(envelope (Yojson.Safe.to_string data)) r)
+  in
+  Alcotest.(check bool)
+    "timestamp expiration" true
+    (account.pro_expiration = Some (Account.Timestamp 1800000000));
+  Alcotest.(check (float 0.001)) "float reputation" 12.5 account.reputation;
+  let bad =
+    `Assoc
+      (("pro_expiration", `String "bad") :: ("reputation", `Int 12) :: fields)
+  in
+  check_json_error "invalid expiration"
+    (parse ~body:(envelope (Yojson.Safe.to_string bad)) r);
+  List.iter
+    (fun expiration ->
+      Alcotest.(check bool)
+        "expiration round trip" true
+        (Account.pro_expiration_of_yojson
+           (Account.yojson_of_pro_expiration expiration)
+        = expiration))
+    [ Account.Flag true; Account.Flag false; Account.Timestamp 1800000000 ]
+
+let test_account_lists_settings () =
+  let r = Account.images ~page:2 "me" in
+  check_meth "GET" (to_http r);
+  check_uri (api ^ "account/me/images/2") (to_http r);
+  Alcotest.(check int)
+    "images" 1
+    (List.length (get_ok (parse ~body:(envelope ("[" ^ image_json ^ "]")) r)));
+  let r = Account.albums ~page:3 "me" in
+  check_uri (api ^ "account/me/albums/3") (to_http r);
+  Alcotest.(check int)
+    "albums" 1
+    (List.length (get_ok (parse ~body:(envelope ("[" ^ album_json ^ "]")) r)));
+  let r = Account.favorites ~page:1 ~sort:`Oldest "example" in
+  check_uri (api ^ "account/example/favorites/1/oldest") (to_http r);
+  Alcotest.(check int)
+    "mixed favorites" 2
+    (List.length (get_ok (parse ~body:(envelope gallery_list_json) r)));
+  check_uri
+    (api ^ "account/example/favorites/0/newest")
+    (to_http (Account.favorites "example"));
+  let r = Account.settings () in
+  check_uri (api ^ "account/me/settings") (to_http r);
+  let data =
+    {|{"account_url":"example","email":null,"show_mature":false,
+    "pro_expiration":true,"active_emails":["example@invalid.test"],
+    "blocked_users":[{"blocked_id":8,"blocked_url":"other"}],"extra":true}|}
+  in
+  let settings = get_ok (parse ~body:(envelope data) r) in
+  let minimal =
+    get_ok (parse ~body:(envelope {|{"email":null,"high_quality":true}|}) r)
+  in
+  Alcotest.(check (option string)) "absent account URL" None minimal.account_url;
+  Alcotest.(check (option bool)) "high quality" (Some true) minimal.high_quality;
+  Alcotest.(check (option bool)) "show mature" (Some false) settings.show_mature;
+  Alcotest.(check int) "blocked users" 1 (List.length settings.blocked_users);
+  Alcotest.(check bool)
+    "settings boolean expiration" true
+    (settings.pro_expiration = Some (Account.Flag true))
+
+let test_oauth_refresh () =
+  let r =
+    OAuth.refresh ~client_id:"test-client" ~client_secret:"test-secret"
+      ~refresh_token:"test-refresh+&" ()
+  in
+  let req = to_http ~auth:(`Bearer "unused") r in
+  check_meth "POST" req;
+  check_uri "https://api.imgur.com/oauth2/token" req;
+  Alcotest.(check (option string))
+    "no inherited auth" None
+    (header "Authorization" req);
+  check_form
+    [
+      ("refresh_token", "test-refresh+&");
+      ("client_id", "test-client");
+      ("client_secret", "test-secret");
+      ("grant_type", "refresh_token");
+    ]
+    req;
+  let body =
+    {|{"access_token":"test-access","expires_in":3600,"token_type":"bearer",
+    "refresh_token":"test-refresh-next","account_username":"example","account_id":7,"extra":true}|}
+  in
+  let token = get_ok (parse ~body r) in
+  Alcotest.(check string) "access token" "test-access" token.access_token;
+  Alcotest.(check int) "expiry" 3600 token.expires_in;
+  check_json_error "malformed token" (parse ~body:"{}" r);
+  check_json_error "invalid JSON token" (parse ~body:"not JSON" r);
+  (match parse ~status:400 ~body:{|{"error":"invalid_grant"}|} r with
+  | Error (`Http (400, _)) -> ()
+  | _ -> Alcotest.fail "expected OAuth HTTP error");
+  check_json_error "wrapped token" (parse ~body:(envelope body) r)
+
+let test_endpoint_errors () =
+  let calls =
+    [
+      Request.map (fun _ -> ()) (Album.get "a");
+      Request.map (fun _ -> ()) (Gallery.list ());
+      Request.map (fun _ -> ()) (Comment.get 42);
+      Request.map (fun _ -> ()) (Account.get "me");
+      Request.map
+        (fun _ -> ())
+        (OAuth.refresh ~client_id:"test-client" ~client_secret:"test-secret"
+           ~refresh_token:"test-refresh" ());
+    ]
+  in
+  List.iter
+    (fun r ->
+      Alcotest.check unit_result "API error"
+        (Error (`Api (403, "Permission denied")))
+        (parse ~status:403
+           ~body:{|{"data":{"error":"Permission denied"},"success":false}|} r);
+      check_json_error "malformed success" (parse ~body:"not JSON" r))
+    calls;
+  check_uri (api ^ "album/a%2Fb%3F%23") (to_http (Album.delete "a/b?#"));
+  check_uri
+    (api ^ "account/a%2Fb%3F%23/images/0")
+    (to_http (Account.images "a/b?#"))
+
 let () =
   let open Alcotest in
   run "imgur"
     [
+      ( "comment",
+        [
+          test_case "reads and reply tree" `Quick test_comment_reads;
+          test_case "create delete and vote" `Quick test_comment_writes;
+        ] );
+      ( "account",
+        [
+          test_case "numeric and expiration decoding" `Quick test_account_model;
+          test_case "lists and settings" `Quick test_account_lists_settings;
+        ] );
+      ("oauth", [ test_case "refresh token" `Quick test_oauth_refresh ]);
+      ( "gallery",
+        [
+          test_case "mixed items and listing" `Quick test_gallery_items;
+          test_case "search and details" `Quick test_gallery_search_details;
+          test_case "tags" `Quick test_gallery_tags;
+        ] );
+      ( "album",
+        [
+          test_case "reads and nested images" `Quick test_album_reads;
+          test_case "create and management" `Quick test_album_writes;
+        ] );
       ( "connection",
         [
           test_case "client ID headers" `Quick test_client_id_headers;
@@ -332,6 +833,8 @@ let () =
           test_case "unexpected status" `Quick test_unexpected_status;
           test_case "invalid JSON" `Quick test_invalid_json;
           test_case "decode error" `Quick test_decode_error;
+          test_case "new endpoint errors and escaping" `Quick
+            test_endpoint_errors;
         ] );
       ( "request",
         [
@@ -343,6 +846,9 @@ let () =
       ( "image",
         [
           test_case "decode" `Quick test_decode_image;
+          test_case "get and update" `Quick test_image_completion;
+          test_case "upload metadata" `Quick test_upload_metadata;
+          test_case "optional fields" `Quick test_image_optional_fields;
           test_case "upload" `Quick test_upload;
           test_case "upload_path" `Quick test_upload_path;
           test_case "upload_url" `Quick test_upload_url;

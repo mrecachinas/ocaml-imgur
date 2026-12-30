@@ -7,7 +7,17 @@ OCaml bindings for [Imgur's REST API v3](https://apidocs.imgur.com/), using Lwt.
 > (`api.imgur.com/oauth2/addclient` redirects to the homepage), and Imgur is
 > unavailable in the UK. Existing client IDs and tokens still work.
 
-So far the library covers image upload, delete and favorite.
+The library covers:
+
+- **Image:** get, upload (with optional title/description), update, delete and favorite.
+- **Album:** get, list images, create, update, delete, favorite, and add/remove/set images.
+- **Gallery:** section listings, search, image/album details, tags and tagged listings.
+- **Comment:** get, replies, create, delete and vote.
+- **Account:** profile, images, albums, favorites and settings.
+- **OAuth:** refresh an existing token.
+
+Gallery and Account are read-only; undocumented Conversation, Meme and
+Notifications endpoints are not exposed.
 
 ```mermaid
 flowchart LR
@@ -32,11 +42,12 @@ let run conn r = Imgur.Request.parse r (my_send (Imgur.Request.to_http conn r))
 
 Calls can be adapted with `Request.map` (and `Request.data` to decode Imgur's
 `"data"` field), which is how new endpoints are defined. For example, fetching
-an image's details:
+just an image's title:
 
 ```ocaml
-let get_image id =
-  Imgur.Request.make ("image/" ^ id) |> Imgur.Request.data Imgur.Image.t_of_yojson
+let get_image_title id =
+  Imgur.Image.get id
+  |> Imgur.Request.map (fun (image : Imgur.Image.t) -> image.title)
 ```
 
 ## Build
@@ -78,6 +89,52 @@ Authentication is explicit:
 checked, and Imgur's error messages (including rate limiting) come back as
 `` `Api (status, message) ``.
 
+### Endpoint examples
+
+These are request values; send them with `Imgur_unix.run conn` as above:
+
+```ocaml
+let upload = Imgur.Image.upload_path ~title:"My cat" "cat.gif"
+let album = Imgur.Album.create ~title:"Cats" ~ids:["image1"; "image2"] ()
+let search = Imgur.Gallery.search ~sort:`Top ~window:`Week "cats"
+let replies = Imgur.Comment.replies 42
+let favorites = Imgur.Account.favorites ~page:1 "example"
+let settings = Imgur.Account.settings ()
+```
+
+Album creation returns an `Album.created` record with the ID and optional
+delete hash. Use the delete hash for anonymous album writes, or the ID with
+OAuth for an owned album. Comment writes and Account settings require OAuth.
+Omitted update fields are left unchanged; an empty string clears metadata.
+
+Gallery listings, search and account favorites return `Gallery.item` values:
+`Gallery.Image (image, metadata)` or `Gallery.Album (album, metadata)`.
+The shared metadata includes scores and tags. `Account.pro_expiration` preserves
+the API's integer-or-boolean value as `Timestamp` or `Flag`.
+
+Refresh tokens using credentials from your environment, not source code:
+
+```ocaml
+let refresh =
+  Imgur.OAuth.refresh
+    ~client_id:(Sys.getenv "IMGUR_KEY")
+    ~client_secret:(Sys.getenv "IMGUR_CLIENT_SECRET")
+    ~refresh_token:(Sys.getenv "IMGUR_REFRESH_TOKEN") ()
+```
+
+This posts to `/oauth2/token`, not `/3/oauth2/token`, and does not send the
+connection's Authorization header. Run it like any other request, then use
+the returned `OAuth.token.access_token` to create a new OAuth connection.
+Token storage and subsequent refresh scheduling are left to the application.
+
+### Verification
+
+Tests use mock HTTP responses and fixtures based on the documented model fields;
+they never call Imgur. New endpoints have not been verified live because new API
+client IDs are unavailable. Records ignore extra fields, and optional fields
+tolerate missing/null values. Gallery scores and Account reputation accept
+integer and floating-point JSON numbers.
+
 ## Command-line tool
 
 `imgur <image-path>` uploads an image and prints the decoded response.
@@ -104,7 +161,13 @@ $ dune exec imgur -- path/to/image.gif
   "mp4": "http://i.imgur.com/lwyNSJO.mp4",
   "gifv": "http://i.imgur.com/lwyNSJO.gifv",
   "favorite": false,
-  "nsfw": null
+  "nsfw": null,
+  "bandwidth": 0,
+  "section": null,
+  "mp4_size": null,
+  "looping": true,
+  "vote": null,
+  "in_gallery": false
 }
 ```
 
