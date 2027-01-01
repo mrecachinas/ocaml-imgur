@@ -3,6 +3,7 @@ name: "Copilot Setup Steps"
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths:
       - .github/workflows/copilot-setup-steps.yml
   pull_request:
@@ -12,7 +13,7 @@ on:
 jobs:
   # The job MUST be called `copilot-setup-steps` to be picked up by Copilot.
   copilot-setup-steps:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -22,17 +23,15 @@ jobs:
 
       - uses: ocaml/setup-ocaml@v3
         with:
-          ocaml-compiler: "5"
+          ocaml-compiler: "5.5.2"
 
       - name: Install dependencies and dev tools
-        run: |
-          opam install -y . --deps-only --with-test --with-doc
-          opam install -y ocamlformat.0.29.0
+        run: opam install -y . --deps-only --with-test --with-doc --formula='"ocamlformat" {= "0.29.0"}'
 
       # Put the switch's binaries (dune, ocamlformat, ...) on PATH so the agent
       # can run them without `opam exec --`.
       - name: Export opam switch to PATH
-        run: echo "$(opam var bin)" >> "$GITHUB_PATH"
+        run: opam var bin >> "$GITHUB_PATH"
 
       - name: Build and test
         run: |
